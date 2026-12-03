@@ -56,18 +56,31 @@ let ac = null, bus = null;
 function chain(c) {
   const ai = c.createGain(), inp = c.createGain(), dry = c.createGain(), wet = c.createGain(), conv = c.createConvolver(), master = c.createGain(), vox = c.createGain(), comp = c.createDynamicsCompressor();
   conv.buffer = I.impulse(c);
-  inp.connect(dry); inp.connect(conv); conv.connect(wet); dry.connect(master); wet.connect(master); vox.connect(master); ai.connect(master);
+  inp.connect(dry); inp.connect(conv); conv.connect(wet); dry.connect(master); wet.connect(master); vox.connect(master);
+  // AI path: a touch of room, plus an "air" exciter. The AI models stop at 8 kHz, so the exciter
+  // distorts the 2.5-8 kHz band gently and keeps only the new harmonics above 5 kHz (bow and string sheen).
+  const aiWet = c.createGain(), hp1 = c.createBiquadFilter(), drive = c.createGain(), shp = c.createWaveShaper(), hp2 = c.createBiquadFilter(), hp3 = c.createBiquadFilter(), air = c.createGain();
+  ai.connect(master); ai.connect(aiWet); aiWet.connect(conv);
+  hp1.type = hp2.type = hp3.type = 'highpass'; hp1.frequency.value = 2500; hp2.frequency.value = 5000; hp3.frequency.value = 5000;
+  drive.gain.value = 6;
+  const k = new Float32Array(2048);
+  for (let i = 0; i < k.length; i++) { const x = i / 1023.5 - 1; k[i] = Math.tanh(3 * x) / Math.tanh(3); }
+  shp.curve = k; shp.oversample = '4x';
+  ai.connect(hp1); hp1.connect(drive); drive.connect(shp); shp.connect(hp2); hp2.connect(hp3); hp3.connect(air); air.connect(master);
+  // Hybrid layer: the real sampled instrument plays the notes under the AI performance.
+  const layer = c.createGain(); layer.connect(inp);
   comp.threshold.value = -10; comp.ratio.value = 4;
   master.connect(comp); comp.connect(c.destination);
-  const b = { c, inp, dry, wet, vox, ai };
+  const b = { c, inp, dry, wet, vox, ai, aiWet, air, layer };
   mix(b);
   return b;
 }
 function mix(b = bus) {
-  for (const id of ['vol', 'verb', 'vox', 'ailvl', 'aitune', 'aivib', 'aidyn']) $(id + 'o').textContent = $(id).value;
+  for (const id of ['vol', 'verb', 'vox', 'ailvl', 'aitune', 'aivib', 'aidyn', 'aiair', 'ailay']) $(id + 'o').textContent = $(id).value;
   if (!b) return;
   const v = $('vol').value / 100, r = $('verb').value / 100, x = $('vox').value / 100;
   b.inp.gain.value = v; b.wet.gain.value = r * 0.9; b.dry.gain.value = 1 - r * 0.35; b.vox.gain.value = x; b.ai.gain.value = $('ailvl').value / 100;
+  b.aiWet.gain.value = r * 0.5; b.air.gain.value = ($('aiair').value / 100) * 0.5; b.layer.gain.value = $('ailay').value / 100;
 }
 function audio() {
   if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); bus = chain(ac); }
@@ -129,6 +142,9 @@ function stopMetro() { clearInterval(metro); metro = 0; }
 let sched = [], voiceSrc = null;
 function notesEnd() { let e = 0; for (const n of S.notes) e = Math.max(e, n.start + n.dur); return e; }
 const useAI = () => !!(S.ai && $('aiuse').checked);
+const LAYER = { violin: 'violin', flute: 'flute', trumpet: 'trumpet', tenor_saxophone: 'tenor_sax' };
+// Only layer the matching recorded instrument, never a stand-in.
+const layerOn = () => useAI() && $('ailayon').checked && !!S.samples && S.notes.length > 0 && S.inst.id === LAYER[S.ai.model];
 function endTime() { let e = useAI() ? S.ai.buf.duration : notesEnd(); if (S.voiceBuf && +$('vox').value > 0) e = Math.max(e, S.voiceBuf.duration); return e; }
 function play(from = S.cursor) {
   if (S.rec || S.counting) return;
@@ -143,6 +159,10 @@ function play(from = S.cursor) {
     const s = c.createBufferSource(); s.buffer = S.ai.buf; s.connect(bus.ai);
     if (from < S.ai.buf.duration) s.start(t0, from);
     sched.push({ cancel: () => { try { s.stop(); } catch (e) {} } });
+    if (layerOn()) for (const n of S.notes) {
+      if (n.start < from - 0.005) continue;
+      sched.push(I.play(c, bus.layer, S.inst, S.samples, n.midi + 12 * S.ai.oct, t0 + n.start - from, n.dur, n.vel, S.expr ? n.curve : null));
+    }
   }
   else for (const n of S.notes) {
     if (n.start < from - 0.005) continue;
@@ -668,7 +688,10 @@ async function exportWav() {
   toast('Rendering audio…');
   const sr = 44100, len = endTime() + 2.5;
   const oc = new OfflineAudioContext(2, Math.ceil(len * sr), sr), b = chain(oc);
-  if (useAI()) { const s = oc.createBufferSource(); s.buffer = S.ai.buf; s.connect(b.ai); s.start(0.05); }
+  if (useAI()) {
+    const s = oc.createBufferSource(); s.buffer = S.ai.buf; s.connect(b.ai); s.start(0.05);
+    if (layerOn()) for (const n of S.notes) I.play(oc, b.layer, S.inst, S.samples, n.midi + 12 * S.ai.oct, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
+  }
   else for (const n of S.notes) I.play(oc, b.inp, S.inst, S.samples, n.midi, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
   if (S.voiceBuf && +$('vox').value > 0) { const s = oc.createBufferSource(); s.buffer = S.voiceBuf; s.connect(b.vox); s.start(0.05); }
   const out = await oc.startRendering();
@@ -697,6 +720,8 @@ function demo() {
 /* ---------- AI tone transfer ---------- */
 const A = window.AITone;
 function renderAIModels() {
+  const mi = I.LIST.find(i => i.id === LAYER[S.aiModel]);
+  $('laylabel').textContent = mi ? mi.label.toLowerCase() : 'instrument';
   $('aimodels').innerHTML = A.MODELS.map(m => `<button class="aimodel" style="--c:${m.c}" data-id="${m.id}" aria-pressed="${m.id === S.aiModel}"><b>${m.label}</b><small>${m.note}</small></button>`).join('');
 }
 function aiSrcChanged() {
@@ -734,7 +759,11 @@ async function aiGo() {
     const data = r.data instanceof Float32Array ? r.data : Float32Array.from(r.data);
     const buf = c.createBuffer(1, data.length, r.sampleRate);
     buf.copyToChannel(data, 0);
-    S.ai = { buf, model: S.aiModel, src, stamp: src === 'notes' ? snap() : null };
+    S.ai = { buf, model: S.aiModel, src, stamp: src === 'notes' ? snap() : null, oct: r.oct || 0 };
+    // Hybrid: put the matching real instrument recording in the rack, so it can play under the AI.
+    const mi = I.LIST.find(i => i.id === LAYER[S.aiModel]);
+    if ($('ailayon').checked && mi && S.inst.id !== mi.id) { say(`Loading the recorded ${mi.label.toLowerCase()} to layer underneath…`); await pickInst(mi, true); }
+    if ($('ailayon').checked && mi && S.inst.id !== mi.id) toast(`Couldn't load the recorded ${mi.label.toLowerCase()}, so the AI plays alone`);
     S.aiPeaks = peaksOf(buf);
     $('airesult').hidden = false; $('aiuse').checked = true;
     status(`Your part is now played by the AI ${A.label(S.aiModel).toLowerCase()}. Raise “My voice” to compare.`);
@@ -755,7 +784,8 @@ $('aisrc').onchange = aiSrcChanged;
 $('aioct').onchange = aiBadge;
 $('aiuse').onchange = () => { if (S.playing) play(S.pos); draw(); };
 $('aitune').oninput = $('aivib').oninput = $('aidyn').oninput = () => { mix(); if (S.ai) { $('aibadge').hidden = false; $('aibadge').textContent = 'Settings changed: transform again'; } };
-$('ailvl').oninput = () => mix();
+$('ailvl').oninput = $('aiair').oninput = $('ailay').oninput = () => mix();
+$('ailayon').onchange = () => { if (S.playing) play(S.pos); };
 $('key').innerHTML = P.NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('');
 $('scale').innerHTML = Object.keys(P.SCALES).map(s => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join('');
 

@@ -184,7 +184,7 @@
     const oct = Math.round((s.meanPitch - (pc ? ps / pc : 60)) / 12);
     const top = hz(110), f0 = new Float32Array(L);
     for (let i = 0; i < L; i++) f0[i] = Math.min(top, Math.max(0, F.f0[i] * Math.pow(2, oct)));
-    return { f0, ld };
+    return { f0, ld, oct };
   }
 
   // octave: 'auto' (instrument's home range) or a shift in octaves from the performed pitch.
@@ -226,7 +226,7 @@
     // Short fades at the edges and a soft limiter.
     for (let i = 0; i < Math.min(160, outLen); i++) { y[i] *= i / 160; y[outLen - 1 - i] *= i / 160; }
     for (let i = 0; i < outLen; i++) y[i] = Math.tanh(y[i] * 1.2) / Math.tanh(1.2);
-    return { data: y, sampleRate: SR, backend };
+    return { data: y, sampleRate: SR, backend, oct: norm.oct };
   }
 
   root.AITone = { MODELS, ready, render, fromAudio, fromNotes, shape, label };

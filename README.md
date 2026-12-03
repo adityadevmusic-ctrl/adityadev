@@ -4,7 +4,7 @@ Sing, hum, or play a melody, then hear it on real instruments. A browser app in 
 
 ## What it does
 
-- **AI voice → instrument (like ACE Studio).** Your sung performance is re-played by an AI violin, flute, trumpet or tenor sax. These are Google Magenta's DDSP models, running in the browser on your GPU. Every slide, swell, breath and vibrato carries over, because the model re-synthesises the whole performance instead of triggering samples. ACE-style controls: Pitch fix (tunes the melody to the key and keeps your vibrato), Vibrato (0–200%), Dynamics (0–200%) and Octave. It can also perform the notes on the roll (from MIDI or edits).
+- **AI voice → instrument (like ACE Studio).** Your sung performance is re-played by an AI violin, flute, trumpet or tenor sax. These are Google Magenta's DDSP models, running in the browser on your GPU. Every slide, swell, breath and vibrato carries over, because the model re-synthesises the whole performance instead of triggering samples. ACE-style controls: Pitch fix (tunes the melody to the key and keeps your vibrato), Vibrato (0–200%), Dynamics (0–200%) and Octave. **Air** adds back the high-frequency bow and string sheen the 16 kHz models lack, and **Layer** plays the matching real recorded instrument quietly underneath for true timbre. It can also perform the notes on the roll (from MIDI or edits).
 
 - **Voice → notes.** Record with the mic (or drop in a vocal recording). YIN pitch tracking turns your voice into notes on a piano roll. It keeps your slides and vibrato as a pitch curve.
 - **Live monitor.** Hear the chosen instrument follow your voice in real time while you sing (use headphones).
