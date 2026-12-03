@@ -76,7 +76,8 @@ function audio() {
 
 /* ---------- instruments ---------- */
 function renderInsts() {
-  $('insts').innerHTML = I.LIST.map(i => `<button class="inst" data-id="${i.id}" aria-pressed="${i.id === S.inst.id}"><b>${i.label}</b><small>${i.family}</small></button>`).join('');
+  const C = { Keys: '#f6efe6', Strings: '#d9843b', Winds: '#4fe0c6', Brass: '#ffd166', Plucked: '#c9935a', World: '#ff6a4d', Percussion: '#b58cff', Voices: '#ff9ac1', 'Synth (offline)': '#5aa8ff' };
+  $('insts').innerHTML = I.LIST.map(i => `<button class="inst" style="--c:${C[i.family] || '#ff6a4d'}" data-id="${i.id}" aria-pressed="${i.id === S.inst.id}"><b>${i.label}</b><small>${i.family}</small></button>`).join('');
 }
 async function pickInst(inst, quiet) {
   const prev = S.inst, log = $('ilog');
@@ -438,7 +439,9 @@ function draw() {
   layout();
   const { W, H, rowH, top, total, pps } = L;
   g.setTransform(L.dpr, 0, 0, L.dpr, 0, 0);
-  g.fillStyle = '#0b090e'; g.fillRect(0, 0, W, H);
+  const bgg = g.createLinearGradient(0, 0, 0, H);
+  bgg.addColorStop(0, '#120e18'); bgg.addColorStop(1, '#08070b');
+  g.fillStyle = bgg; g.fillRect(0, 0, W, H);
   for (let m = L.lo; m <= L.hi; m++) {
     const y = yOf(m);
     if (BLACK.includes(m % 12)) { g.fillStyle = '#131017'; g.fillRect(0, y, W, rowH); }
@@ -463,17 +466,28 @@ function draw() {
   // notes
   const showNotes = !S.rec;
   const list = showNotes ? S.notes : [];
+  const pos = S.pos;
+  const dep = Math.max(2, Math.min(5, rowH * 0.28));   // extrusion depth
   for (const n of list) {
-    const x = xOf(n.start), w = Math.max(3, n.dur * pps), y = yOf(n.midi), sel = S.sel.has(n.id);
-    g.globalAlpha = 0.6 + 0.4 * n.vel / 127;
-    g.fillStyle = sel ? '#ffd166' : '#ff6a4d';
-    rr(x + 0.5, y + 1, w - 1, Math.max(2, rowH - 2), Math.min(4, rowH / 3)); g.fill();
+    const x = xOf(n.start), w = Math.max(4, n.dur * pps), y = yOf(n.midi) + 1, h = Math.max(3, rowH - 2 - dep * 0.5), sel = S.sel.has(n.id);
+    const on = pos != null && pos >= n.start && pos < n.start + n.dur;
+    const top = sel ? ['#ffe39a', '#ffc23d'] : on ? ['#ffd2c4', '#ff8a6c'] : ['#ff9a80', '#ff5a3a'];
+    const side = sel ? '#a67a12' : on ? '#d35a3f' : '#9c2e1c';
+    g.globalAlpha = 0.7 + 0.3 * n.vel / 127;
+    // cast shadow + extruded side
+    g.fillStyle = 'rgba(0,0,0,.45)'; rr(x + dep + 1, y + dep + 2, w - 1, h, 3); g.fill();
+    g.fillStyle = side; rr(x + dep * 0.6, y + dep * 0.6, w - 1, h, 3); g.fill();
+    // top face with light from above-left
+    if (on) { g.shadowColor = '#ff6a4d'; g.shadowBlur = 18; }
+    const tg = g.createLinearGradient(0, y, 0, y + h); tg.addColorStop(0, top[0]); tg.addColorStop(1, top[1]);
+    g.fillStyle = tg; rr(x, y, w - 1, h, 3); g.fill();
+    g.shadowBlur = 0;
     g.globalAlpha = 1;
-    g.fillStyle = sel ? '#fff3cf' : '#ffb19f'; g.fillRect(x + 1, y + 1, Math.min(3, w - 1), Math.max(2, rowH - 2));
-    if (w > 30 && rowH >= 13) { g.fillStyle = '#1a0e0b'; g.font = `600 ${Math.min(12, rowH - 4)}px Inter, sans-serif`; g.fillText(P.noteName(n.midi), x + 6, y + rowH / 2); }
+    g.fillStyle = 'rgba(255,255,255,.55)'; g.fillRect(x + 2, y + 1, Math.max(0, w - 5), 1);
+    if (w > 30 && rowH >= 13) { g.fillStyle = '#2a0e08'; g.font = `600 ${Math.min(12, rowH - 4)}px Inter, sans-serif`; g.fillText(P.noteName(n.midi), x + 6, y + h / 2 + 0.5); }
   }
   // sung pitch traces
-  g.lineWidth = 2; g.lineJoin = 'round'; g.strokeStyle = '#4fe0c6';
+  g.lineWidth = 2; g.lineJoin = 'round'; g.strokeStyle = '#4fe0c6'; g.shadowColor = '#4fe0c6'; g.shadowBlur = 8;
   g.globalAlpha = S.expr ? 0.95 : 0.35;
   for (const n of list) {
     if (!n.curve.length) continue;
@@ -482,6 +496,7 @@ function draw() {
     g.stroke();
   }
   g.globalAlpha = 1;
+  g.shadowBlur = 0;
   if (S.rec) {
     g.beginPath(); let pen = false;
     for (const [t, m] of S.trace) { if (!m) { pen = false; continue; } const x = xOf(t), y = L.top + (L.hi - m + 0.5) * rowH; pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true; }
