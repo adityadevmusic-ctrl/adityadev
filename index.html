@@ -16,6 +16,7 @@
    LAYOUT  laptop: transport bar, input rack | screen + keybed, tools, instruments; phone: screen first, then rack */
 :root{color-scheme:dark;--bg:#120e17;--panel:#241d2c;--panel2:#2f2639;--line:#3d3349;--ink:#f6efe6;--mute:#b8acc3;--coral:#ff6a4d;--coral2:#ff9a7f;--aqua:#4fe0c6;--gold:#ffd166;--rec:#ff3b3b;--edge:#0c0910}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{margin:0;background:var(--bg);color:var(--ink)}
 body{font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh;position:relative;background:radial-gradient(900px 500px at 85% -5%,#ff6a4d2e,transparent 60%),radial-gradient(800px 600px at -5% 105%,#4fe0c624,transparent 60%),linear-gradient(#17111d,#0d0a11)}
 body::before{content:"";position:fixed;left:-50%;right:-50%;bottom:-10vh;height:55vh;z-index:-1;pointer-events:none;background-image:linear-gradient(#4fe0c62e 1px,transparent 1px),linear-gradient(90deg,#4fe0c62e 1px,transparent 1px);background-size:64px 64px;transform:perspective(500px) rotateX(62deg);transform-origin:50% 100%;-webkit-mask-image:linear-gradient(transparent,#000 70%);mask-image:linear-gradient(transparent,#000 70%);animation:floor 6s linear infinite}
@@ -45,8 +46,8 @@ button{cursor:pointer}
 .field input[type=number],select{height:40px;padding:0 8px;border-radius:9px;border:1px solid #000;background:linear-gradient(#0a080d,#15111a);box-shadow:inset 0 2px 5px #000c,0 1px 0 #ffffff1a;font-size:15px}
 .field input[type=number]{width:64px;font-size:16px;color:var(--ink)}
 .main{display:grid;grid-template-columns:300px minmax(0,1fr);gap:22px;padding:22px max(3vw,16px) 40px;max-width:1500px;margin:0 auto}
-.input{grid-row:1 / span 2;align-self:start}
-.stage{grid-column:2}.rack{grid-column:2}
+.input{grid-row:1 / span 3;align-self:start}
+.stage{grid-column:2}.rack{grid-column:2}.aip{grid-column:2}
 .panel,.rollwrap,.tools .grp{background:linear-gradient(165deg,#30273b,#211a29 55%,#1b1522);border:1px solid #ffffff12;box-shadow:inset 0 1px 0 #ffffff24,inset 0 -1px 0 #0006,0 8px 0 -1px var(--edge),0 9px 0 -1px #ffffff08,0 26px 40px -14px #000}
 .panel{border-radius:18px;padding:18px;margin-bottom:9px}
 .panel h2,.rollhead h2{font:700 15px/1.2 Sora,sans-serif;margin:0 0 12px;text-shadow:0 1px 0 #000}
@@ -104,6 +105,26 @@ button{cursor:pointer}
 .inst b{font-weight:600;font-size:14px}
 .inst small{color:var(--mute);font-size:12px}
 .inst[aria-pressed=true]{border-color:#ff8a6c;background:linear-gradient(#4a2b33,#311d24);box-shadow:inset 0 1px 0 #ffffff30,0 5px 0 #4d150d,0 0 0 1px var(--coral),0 0 26px -4px #ff6a4daa;transform:translateY(-2px)}
+.aihead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px}
+.badge{flex:none;font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;background:#ffd16622;color:var(--gold);border:1px solid #ffd16655}
+.aigrid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px;align-items:start}
+.aimodels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;perspective:900px}
+.aimodel{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:12px;padding:12px 14px;min-height:72px;border-radius:14px;border:1px solid #ffffff12;text-align:left;background:linear-gradient(#372d42,#271f30);box-shadow:inset 0 1px 0 #ffffff26,0 6px 0 var(--edge),0 10px 16px -4px #000b;transition:transform .15s,box-shadow .15s}
+.aimodel::before{content:"";grid-row:1 / span 2;width:38px;height:38px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff 0 7%,var(--c) 32%,color-mix(in srgb,var(--c) 40%,#000) 100%);box-shadow:0 4px 8px #000a,0 0 0 3px #00000030}
+.aimodel b{font:700 16px/1.2 Sora,sans-serif}
+.aimodel small{color:var(--mute);font-size:12px}
+.aimodel:hover{transform:translateY(-3px) rotateX(8deg)}
+.aimodel[aria-pressed=true]{border-color:var(--c);background:linear-gradient(#3f3048,#2a2031);box-shadow:inset 0 1px 0 #ffffff30,0 6px 0 var(--edge),0 0 0 1px var(--c),0 0 30px -6px var(--c);transform:translateY(-2px)}
+.aictl{display:grid;gap:12px}
+.aictl .field{display:grid;grid-template-columns:62px minmax(0,1fr);font-size:13px}
+.aictl select{width:100%}
+.btn.big{height:52px;font-size:16px;border-radius:12px}
+.aiprog{position:relative;margin-top:16px;height:36px;border-radius:10px;overflow:hidden;background:#050407;box-shadow:inset 0 3px 8px #000,0 1px 0 #ffffff14;display:flex;align-items:center;padding:0 14px;font-size:13px;font-weight:600}
+.aiprog i{position:absolute;inset:0 auto 0 0;width:40%;background:linear-gradient(90deg,transparent,#4fe0c655,transparent);animation:sweep 1.3s linear infinite}
+.aiprog span{position:relative}
+@keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
+.airesult{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;margin-top:14px}
+.airesult .slider{min-width:260px}
 .mix{display:grid;gap:14px;align-content:start}
 .slider{display:grid;grid-template-columns:84px minmax(0,1fr) 40px;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
 .slider output{text-align:right;font-variant-numeric:tabular-nums;color:var(--aqua);text-shadow:0 0 8px #4fe0c688}
@@ -117,8 +138,8 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bor
 kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:linear-gradient(#3b3046,#2a2133);border:1px solid #ffffff14;box-shadow:0 2px 0 var(--edge)}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(10px);background:linear-gradient(#fffaf3,#e9e0d4);color:var(--bg);padding:11px 18px;border-radius:12px;font-weight:600;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:9;max-width:90vw;box-shadow:0 4px 0 #b3a797,0 14px 30px #000c}
 .toast.show{opacity:1;transform:translateX(-50%)}
-@media(prefers-reduced-motion:reduce){body::before{animation:none}#rec.on{animation:none}.inst,.keys div,.tkey,.btn,.toast{transition:none}}
-@media(max-width:980px){.main{grid-template-columns:minmax(0,1fr)}.input,.stage,.rack{grid-column:auto;grid-row:auto}.stage{order:-1}.rack{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.aiprog i{animation:none}body::before{animation:none}#rec.on{animation:none}.inst,.keys div,.tkey,.btn,.toast{transition:none}}
+@media(max-width:980px){.main{grid-template-columns:minmax(0,1fr)}.input,.stage,.rack,.aip{grid-column:auto;grid-row:auto}.aigrid{grid-template-columns:minmax(0,1fr)}.stage{order:-1}.rack{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.brand small{display:none}.readout{font-size:16px;padding:11px}.tkey{padding:0 10px}.tools .grp{flex-wrap:wrap}.roll{height:300px}.rollwrap{padding:0 8px 8px}.keys{height:96px}}
 </style>
 </head>
@@ -220,6 +241,31 @@ kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:line
     <p class="sample" id="edithelp">Edit: drag a note to move it, drag its right edge to resize, double-click empty space to add one, <kbd>↑</kbd>/<kbd>↓</kbd> to transpose the selection. Transpose and quantize act on the selection, or on every note if nothing is selected.</p>
 
   </section>
+  <section class="panel aip" aria-labelledby="ai-h">
+    <div class="aihead">
+      <div>
+        <h2 id="ai-h">AI voice to instrument</h2>
+        <p class="hint" style="margin:0">Re-performs your singing as a real instrument, keeping every slide, swell and vibrato, like ACE Studio.</p>
+      </div>
+      <span class="badge" id="aibadge" hidden></span>
+    </div>
+    <div class="aigrid">
+      <div class="aimodels" id="aimodels" role="group" aria-label="AI instrument"></div>
+      <div class="aictl">
+        <label class="field">From <select id="aisrc"><option value="voice">My voice recording</option><option value="notes">Notes on the roll</option></select></label>
+        <label class="field">Octave <select id="aioct"><option value="auto">Auto (instrument range)</option><option value="0">Same as sung</option><option value="1">One up</option><option value="-1">One down</option></select></label>
+        <div class="slider" title="Pulls the melody onto the notes of the key, while your vibrato stays"><label for="aitune">Pitch fix</label><input type="range" id="aitune" min="0" max="100" value="0"><output id="aituneo">0</output></div>
+        <div class="slider" title="0 = straight tone, 100 = as you sang it, 200 = exaggerated"><label for="aivib">Vibrato</label><input type="range" id="aivib" min="0" max="200" value="100"><output id="aivibo">100</output></div>
+        <div class="slider" title="0 = even volume, 100 = as you sang it, 200 = big swells and accents"><label for="aidyn">Dynamics</label><input type="range" id="aidyn" min="0" max="200" value="100"><output id="aidyno">100</output></div>
+        <button class="btn primary big" id="aigo">Transform</button>
+      </div>
+    </div>
+    <div class="aiprog" id="aiprog" hidden><i></i><span id="aistat">Starting…</span></div>
+    <div class="airesult" id="airesult" hidden>
+      <label class="check"><input type="checkbox" id="aiuse" checked> Play the AI performance instead of the notes</label>
+      <div class="slider"><label for="ailvl">AI level</label><input type="range" id="ailvl" min="0" max="100" value="90"><output id="ailvlo">90</output></div>
+    </div>
+  </section>
   <div class="rack">
     <div class="panel">
       <h2>Instrument</h2>
@@ -243,6 +289,7 @@ kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:line
 <script src="js/pitch.js"></script>
 <script src="js/instruments.js"></script>
 <script src="js/export.js"></script>
+<script src="js/ai.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

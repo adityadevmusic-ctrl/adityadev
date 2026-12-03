@@ -8,7 +8,7 @@ const S = {
   bpm: 96, inst: I.LIST[0], samples: null, loadingId: null,
   src: 'voice', key: 0, scale: 'major', grid: 0.5, expr: true, loop: false, click: false,
   cursor: 0, pos: null, playing: null, rec: null, counting: false, recEnd: 0,
-  voiceBuf: null, peaks: null, zoom: 1, trace: [], drag: null, kbo: 0
+  voiceBuf: null, peaks: null, ai: null, aiPeaks: null, aiModel: 'violin', zoom: 1, trace: [], drag: null, kbo: 0
 };
 let nid = 1;
 const mkNote = n => ({ id: nid++, start: n.start, dur: n.dur, midi: n.midi, vel: n.vel ?? 96, curve: n.curve || [] });
@@ -28,6 +28,7 @@ function clock(pos) {
 function info() {
   const n = S.notes.length;
   $('empty').style.display = n || S.rec ? 'none' : 'grid';
+  aiBadge();
   if (!n) { $('info').textContent = '0 notes'; return; }
   let lo = 127, hi = 0, end = 0;
   for (const x of S.notes) { lo = Math.min(lo, x.midi); hi = Math.max(hi, x.midi); end = Math.max(end, x.start + x.dur); }
@@ -53,20 +54,20 @@ function redo() { if (!S.redo.length) return; S.undo.push(snap()); S.notes = JSO
 /* ---------- audio graph ---------- */
 let ac = null, bus = null;
 function chain(c) {
-  const inp = c.createGain(), dry = c.createGain(), wet = c.createGain(), conv = c.createConvolver(), master = c.createGain(), vox = c.createGain(), comp = c.createDynamicsCompressor();
+  const ai = c.createGain(), inp = c.createGain(), dry = c.createGain(), wet = c.createGain(), conv = c.createConvolver(), master = c.createGain(), vox = c.createGain(), comp = c.createDynamicsCompressor();
   conv.buffer = I.impulse(c);
-  inp.connect(dry); inp.connect(conv); conv.connect(wet); dry.connect(master); wet.connect(master); vox.connect(master);
+  inp.connect(dry); inp.connect(conv); conv.connect(wet); dry.connect(master); wet.connect(master); vox.connect(master); ai.connect(master);
   comp.threshold.value = -10; comp.ratio.value = 4;
   master.connect(comp); comp.connect(c.destination);
-  const b = { c, inp, dry, wet, vox };
+  const b = { c, inp, dry, wet, vox, ai };
   mix(b);
   return b;
 }
 function mix(b = bus) {
-  for (const id of ['vol', 'verb', 'vox']) $(id + 'o').textContent = $(id).value;
+  for (const id of ['vol', 'verb', 'vox', 'ailvl', 'aitune', 'aivib', 'aidyn']) $(id + 'o').textContent = $(id).value;
   if (!b) return;
   const v = $('vol').value / 100, r = $('verb').value / 100, x = $('vox').value / 100;
-  b.inp.gain.value = v; b.wet.gain.value = r * 0.9; b.dry.gain.value = 1 - r * 0.35; b.vox.gain.value = x;
+  b.inp.gain.value = v; b.wet.gain.value = r * 0.9; b.dry.gain.value = 1 - r * 0.35; b.vox.gain.value = x; b.ai.gain.value = $('ailvl').value / 100;
 }
 function audio() {
   if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); bus = chain(ac); }
@@ -127,7 +128,8 @@ function stopMetro() { clearInterval(metro); metro = 0; }
 /* ---------- playback ---------- */
 let sched = [], voiceSrc = null;
 function notesEnd() { let e = 0; for (const n of S.notes) e = Math.max(e, n.start + n.dur); return e; }
-function endTime() { let e = notesEnd(); if (S.voiceBuf && +$('vox').value > 0) e = Math.max(e, S.voiceBuf.duration); return e; }
+const useAI = () => !!(S.ai && $('aiuse').checked);
+function endTime() { let e = useAI() ? S.ai.buf.duration : notesEnd(); if (S.voiceBuf && +$('vox').value > 0) e = Math.max(e, S.voiceBuf.duration); return e; }
 function play(from = S.cursor) {
   if (S.rec || S.counting) return;
   if (!S.samples) return toast('The instrument is still loading');
@@ -137,7 +139,12 @@ function play(from = S.cursor) {
   if (end <= 0) return toast('Nothing to play yet. Record a melody first.');
   if (from >= end - 0.01) from = 0;
   const t0 = c.currentTime + 0.06;
-  for (const n of S.notes) {
+  if (useAI()) {
+    const s = c.createBufferSource(); s.buffer = S.ai.buf; s.connect(bus.ai);
+    if (from < S.ai.buf.duration) s.start(t0, from);
+    sched.push({ cancel: () => { try { s.stop(); } catch (e) {} } });
+  }
+  else for (const n of S.notes) {
     if (n.start < from - 0.005) continue;
     sched.push(I.play(c, bus.inp, S.inst, S.samples, n.midi, t0 + n.start - from, n.dur, n.vel, S.expr ? n.curve : null));
   }
@@ -355,7 +362,7 @@ async function finishRec() {
     if (!r.notes.length) { status('No notes were played.'); draw(); info(); return; }
     commit();
     S.notes = r.notes.sort((a, b) => a.start - b.start).map(mkNote);
-    S.voiceBuf = null; S.peaks = null;
+    S.voiceBuf = null; S.peaks = null; $('aisrc').value = 'notes'; aiSrcChanged();
     status(`Recorded ${S.notes.length} notes. Quantize to tighten the timing, or press Play.`);
   }
   S.zoom = 1; roll.scrollLeft = 0; draw(); save();
@@ -382,6 +389,7 @@ async function analyzeAudio(x, sr, label, keep) {
   if (!notes.length) { status('No clear pitch found. Sing a little louder or closer to the mic, on a vowel like “la”.'); draw(); info(); return false; }
   commit();
   S.notes = notes.map(mkNote); S.sel.clear();
+  clearAI(); $('aisrc').value = keep ? 'voice' : 'notes'; aiSrcChanged();
   if (keep) {
     const b = ac.createBuffer(1, x.length, sr); b.copyToChannel(x, 0); S.voiceBuf = b; peaks();
   } else { S.voiceBuf = null; S.peaks = null; }
@@ -390,12 +398,13 @@ async function analyzeAudio(x, sr, label, keep) {
   status(`Found ${notes.length} notes in ${label}. It sounds like ${P.NAMES[g.k]} ${g.sc}. Pick an instrument and press Play.`);
   return true;
 }
-function peaks() {
-  const d = S.voiceBuf.getChannelData(0), N = 3000, step = Math.max(1, Math.floor(d.length / N)), out = new Float32Array(Math.ceil(d.length / step));
+function peaks() { S.peaks = peaksOf(S.voiceBuf); }
+function peaksOf(buf) {
+  const d = buf.getChannelData(0), N = 3000, step = Math.max(1, Math.floor(d.length / N)), out = new Float32Array(Math.ceil(d.length / step));
   let mx = 1e-6;
   for (let i = 0; i < out.length; i++) { let p = 0; for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j++) p = Math.max(p, Math.abs(d[j])); out[i] = p; mx = Math.max(mx, p); }
   for (let i = 0; i < out.length; i++) out[i] /= mx;
-  S.peaks = { data: out, dur: S.voiceBuf.duration };
+  return { data: out, dur: buf.duration };
 }
 async function loadFile(f) {
   if (!f) return;
@@ -418,7 +427,7 @@ const PAD = 44, BLACK = [1, 3, 6, 8, 10];
 const xOf = t => PAD + t * L.pps, yOf = m => L.top + (L.hi - m) * L.rowH;
 function layout() {
   const cw = roll.clientWidth, ch = roll.clientHeight, bar = 4 * spb();
-  let end = Math.max(notesEnd(), S.voiceBuf ? S.voiceBuf.duration : 0, S.rec ? S.recEnd + bar : 0);
+  let end = Math.max(notesEnd(), S.voiceBuf ? S.voiceBuf.duration : 0, S.ai ? S.ai.buf.duration : 0, S.rec ? S.recEnd + bar : 0);
   const total = Math.max(2 * bar, Math.ceil((end + 0.25) / bar) * bar);
   const pps = Math.max((cw - PAD * 2) / total * S.zoom, 24);
   const W = Math.max(cw, Math.ceil(total * pps + PAD * 2));
@@ -455,14 +464,16 @@ function draw() {
   g.fillStyle = '#17121c'; g.fillRect(0, 0, W, top);
   g.fillStyle = '#b3a7bd'; g.font = '600 11px Inter, sans-serif'; g.textBaseline = 'middle';
   for (let b = 0; b * beat * 4 < total - 1e-6; b++) g.fillText(String(b + 1), xOf(b * beat * 4) + 4, top / 2);
-  // voice waveform
-  if (S.peaks && S.voiceBuf) {
-    const p = S.peaks, hh = Math.min(40, (H - top) * 0.18), base = H - 2;
-    g.fillStyle = 'rgba(79,224,198,.14)'; g.beginPath(); g.moveTo(xOf(0), base);
+  // waveforms: your voice (aqua) and the AI performance (coral)
+  const wave = (p, col, hh, base) => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(xOf(0), base);
     const n = p.data.length;
     for (let px = 0; px <= p.dur * pps; px += 2) g.lineTo(PAD + px, base - p.data[Math.min(n - 1, Math.floor(px / (p.dur * pps) * n))] * hh);
     g.lineTo(xOf(p.dur), base); g.closePath(); g.fill();
-  }
+  };
+  const hh = Math.min(40, (H - top) * 0.18);
+  if (S.peaks && S.voiceBuf) wave(S.peaks, 'rgba(79,224,198,.14)', hh, H - 2);
+  if (S.ai && S.aiPeaks) wave(S.aiPeaks, useAI() ? 'rgba(255,106,77,.22)' : 'rgba(255,106,77,.08)', hh, H - 2);
   // notes
   const showNotes = !S.rec;
   const list = showNotes ? S.notes : [];
@@ -652,16 +663,18 @@ function exportMidi() {
   toast('Saved melody.mid');
 }
 async function exportWav() {
-  if (!S.notes.length) return toast('Nothing to export yet');
-  if (!S.samples) return toast('The instrument is still loading');
+  if (!S.notes.length && !useAI()) return toast('Nothing to export yet');
+  if (!S.samples && !useAI()) return toast('The instrument is still loading');
   toast('Rendering audio…');
   const sr = 44100, len = endTime() + 2.5;
   const oc = new OfflineAudioContext(2, Math.ceil(len * sr), sr), b = chain(oc);
-  for (const n of S.notes) I.play(oc, b.inp, S.inst, S.samples, n.midi, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
+  if (useAI()) { const s = oc.createBufferSource(); s.buffer = S.ai.buf; s.connect(b.ai); s.start(0.05); }
+  else for (const n of S.notes) I.play(oc, b.inp, S.inst, S.samples, n.midi, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
   if (S.voiceBuf && +$('vox').value > 0) { const s = oc.createBufferSource(); s.buffer = S.voiceBuf; s.connect(b.vox); s.start(0.05); }
   const out = await oc.startRendering();
-  X.download(X.wav(out), 'melody.wav');
-  toast('Saved melody.wav');
+  const nm = useAI() ? `melody-ai-${S.ai.model}.wav` : 'melody.wav';
+  X.download(X.wav(out), nm);
+  toast('Saved ' + nm);
 }
 
 /* ---------- sample melody (shown on first visit) ---------- */
@@ -681,7 +694,68 @@ function demo() {
   });
 }
 
+/* ---------- AI tone transfer ---------- */
+const A = window.AITone;
+function renderAIModels() {
+  $('aimodels').innerHTML = A.MODELS.map(m => `<button class="aimodel" style="--c:${m.c}" data-id="${m.id}" aria-pressed="${m.id === S.aiModel}"><b>${m.label}</b><small>${m.note}</small></button>`).join('');
+}
+function aiSrcChanged() {
+  aiBadge();
+}
+function clearAI() { S.ai = null; S.aiPeaks = null; $('airesult').hidden = true; aiBadge(); }
+function aiBadge() {
+  const b = $('aibadge');
+  if (!b) return;
+  let msg = '';
+  if (S.ai && S.ai.src === 'notes' && S.ai.stamp !== snap()) msg = 'Notes changed: transform again';
+  else if (S.ai && (S.ai.model !== S.aiModel || S.ai.src !== $('aisrc').value)) msg = 'Settings changed: transform again';
+  else if (S.ai) msg = `${A.label(S.ai.model)} ready`;
+  b.hidden = !msg; b.textContent = msg;
+}
+let aiBusy = false;
+async function aiGo() {
+  if (aiBusy) return;
+  const src = $('aisrc').value;
+  if (src === 'voice' && !S.voiceBuf) { toast('Record or upload your voice first, or choose “Notes on the roll”'); return; }
+  if (src === 'notes' && !S.notes.length) { toast('There are no notes yet'); return; }
+  const c = audio();
+  stopPlay();
+  aiBusy = true; $('aigo').disabled = true; $('aiprog').hidden = false;
+  const say = t => { $('aistat').textContent = t; };
+  try {
+    say('Reading your performance…');
+    await wait(30);
+    const raw = src === 'voice'
+      ? A.fromAudio(S.voiceBuf.getChannelData(0), S.voiceBuf.sampleRate)
+      : A.fromNotes(S.notes, { expr: S.expr });
+    const feats = A.shape(raw, { snap: P.snapper(S.key, S.scale), glide: 1 - $('aitune').value / 100, vibrato: $('aivib').value / 100, dynamics: $('aidyn').value / 100 });
+    const oct = $('aioct').value;
+    const r = await A.render(S.aiModel, feats, { octave: oct === 'auto' ? 'auto' : +oct, onStatus: say });
+    const data = r.data instanceof Float32Array ? r.data : Float32Array.from(r.data);
+    const buf = c.createBuffer(1, data.length, r.sampleRate);
+    buf.copyToChannel(data, 0);
+    S.ai = { buf, model: S.aiModel, src, stamp: src === 'notes' ? snap() : null };
+    S.aiPeaks = peaksOf(buf);
+    $('airesult').hidden = false; $('aiuse').checked = true;
+    status(`Your part is now played by the AI ${A.label(S.aiModel).toLowerCase()}. Raise “My voice” to compare.`);
+    draw(); aiBadge();
+    S.cursor = 0; play(0);
+  } catch (e) {
+    console.error(e);
+    status(/fetch|load|network/i.test(String(e)) ? 'Could not download the AI engine or model. Check your internet connection and try again.' : `The AI render failed: ${e.message || e}. A browser with WebGL (Chrome, Edge, Safari) works best.`);
+  } finally {
+    aiBusy = false; $('aigo').disabled = false; $('aiprog').hidden = true;
+  }
+}
+
 /* ---------- wiring ---------- */
+$('aimodels').onclick = e => { const b = e.target.closest('.aimodel'); if (!b) return; S.aiModel = b.dataset.id; renderAIModels(); aiBadge(); };
+$('aigo').onclick = aiGo;
+$('aisrc').onchange = aiSrcChanged;
+$('aioct').onchange = aiBadge;
+$('aiuse').onchange = () => { if (S.playing) play(S.pos); draw(); };
+$('aitune').oninput = $('aivib').oninput = $('aidyn').oninput = () => { mix(); if (S.ai) { $('aibadge').hidden = false; $('aibadge').textContent = 'Settings changed: transform again'; } };
+$('ailvl').oninput = () => mix();
 $('key').innerHTML = P.NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('');
 $('scale').innerHTML = Object.keys(P.SCALES).map(s => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join('');
 
@@ -761,6 +835,6 @@ if (saved && saved.notes) {
 }
 $('bpm').value = S.bpm; $('key').value = S.key; $('scale').value = S.scale; $('grid').value = String(S.grid); $('expr').checked = S.expr;
 if ($('grid').value === '') $('grid').value = '0.5';
-renderInsts(); renderKeys(); mix(); playBtn(); draw(); clock(0);
+renderInsts(); renderAIModels(); $('aisrc').value = 'notes'; aiSrcChanged(); renderKeys(); mix(); playBtn(); draw(); clock(0);
 pickInst(S.inst, true);
 }
