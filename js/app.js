@@ -768,6 +768,7 @@ async function aiGo() {
     await wait(30);
     const raw = src === 'voice'
       ? A.fromAudio(S.voiceBuf.getChannelData(0), S.voiceBuf.sampleRate)
+      : S.aiModel === 'sarangi' ? window.SarangiAI.perform(S.notes, { expr: S.expr })   // meend, kan, andolan and bowing for written notes
       : A.fromNotes(S.notes, { expr: S.expr });
     const feats = A.shape(raw, { snap: P.snapper(S.key, S.scale), glide: 1 - $('aitune').value / 100, vibrato: $('aivib').value / 100, dynamics: $('aidyn').value / 100 });
     const oct = $('aioct').value;

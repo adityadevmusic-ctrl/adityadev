@@ -250,6 +250,64 @@
 
   /* ---------- from the app's performance curves ---------- */
   const midi = f => 69 + 12 * Math.log2(f / 440);
+  /* ---------- playing written notes the way a sarangi player would ---------- */
+  // Notes from the piano roll or MIDI are bare steps. A player joins touching notes with a meend, re-bows
+  // separate ones, leans into a held note with a slow andolan, and sometimes arrives through a kan (grace note).
+  // Returns the same curves the voice reader makes: pitch (Hz) and loudness (the model's own dB) at 250 frames/s.
+  function perform(notes, opts = {}) {
+    const FPS = 250, list = notes.slice().sort((a, b) => a.start - b.start).map(n => ({ ...n }));
+    const end = list.reduce((e, n) => Math.max(e, n.start + n.dur), 0) + 1.2, N = Math.ceil(end * 16000), L = Math.ceil(N / 64);
+    const f0 = new Float32Array(L).fill(261.6), ld = new Float32Array(L).fill(-95), conf = new Float32Array(L).fill(0.05);
+    if (!list.length) return { f0, ld, conf, N, direct: true };
+    const rnd = (i, k) => { const x = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return x - Math.floor(x); };   // same every time for the same note
+    const S = u => (u <= 0 ? 0 : u >= 1 ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * u));
+    list.forEach((n, i) => {
+      const nx = list[i + 1], pv = list[i - 1];
+      n.e = nx ? Math.min(n.start + n.dur, Math.max(n.start + 0.03, nx.start)) : n.start + n.dur;   // one string: a new note ends the old one
+      n.in = !!pv && n.start - pv.e < 0.04 && pv.midi !== n.midi;                                    // joined to the note before: meend
+      n.g = n.in ? Math.min(0.22, 0.06 + 0.025 * Math.abs(n.midi - pv.midi)) : 0;                    // wider leaps take longer
+      n.lvl = -24 - (1 - (n.vel ?? 96) / 127) * 12;
+      const own = opts.expr && n.curve && n.curve.length;
+      n.kan = !own && !n.in && n.dur > 0.35 && rnd(i, 1) < 0.45 ? (pv && pv.midi !== n.midi && Math.abs(pv.midi - n.midi) <= 3 ? pv.midi - n.midi : -1) : 0;
+      n.vib = !own && n.e - n.start > 0.6 ? { on: 0.28 + 0.2 * rnd(i, 2), rate: 4.8 + 0.8 * rnd(i, 3), depth: 0.10 + 0.08 * rnd(i, 4) } : null;
+      n.own = own;
+    });
+    list.forEach((n, i) => { n.out = !!list[i + 1] && list[i + 1].in; });
+    const body = (n, i, t) => {   // the note's own pitch at time t (semitones)
+      const tt = t - n.start;
+      let p = n.midi + 0.03 * Math.sin(2 * Math.PI * 0.7 * t + 6.28 * rnd(i, 5));   // the hand is never perfectly still
+      if (n.own) { let c = n.curve[0]; for (const q of n.curve) { if (q[0] > tt) break; c = q; } p += c[1] / 100; }
+      if (n.kan) p += n.kan * (1 - S(tt / 0.05));
+      if (n.vib && tt > n.vib.on) {
+        const grow = Math.min(1, (tt - n.vib.on) / 0.4), fade = n.out ? Math.min(1, Math.max(0, (n.e - t) / 0.15)) : 1;
+        p += n.vib.depth * grow * fade * Math.sin(2 * Math.PI * n.vib.rate * (tt - n.vib.on));
+      }
+      return p;
+    };
+    let j = 0;
+    for (let k = 0; k < L; k++) {
+      const t = k / FPS;
+      while (j + 1 < list.length && list[j + 1].start <= t) j++;
+      const n = list[j], nx = list[j + 1];
+      let p = body(n, j, Math.min(t, n.e));
+      if (n.in && t < n.start + 0.65 * n.g) { const pv = list[j - 1], from = body(pv, j - 1, pv.e); p = from + (p - from) * S((t - (n.start - 0.35 * n.g)) / n.g); }
+      else if (nx && nx.in && t >= nx.start - 0.35 * nx.g) p = p + (nx.midi - p) * S((t - (nx.start - 0.35 * nx.g)) / nx.g);   // already leaning into the next note
+      f0[k] = 440 * Math.pow(2, (p - 69) / 12);
+      // the bow: a soft start on a fresh stroke, a gentle swell through the note, a release when the phrase ends
+      const tt = t - n.start, d = Math.max(0.05, n.e - n.start);
+      let v = -95;
+      if (t >= n.start && t < n.e) {
+        v = n.lvl + 1.5 * Math.sin(Math.PI * Math.min(1, tt / d)) - 1.0 * Math.min(1, tt / Math.max(1.5, d));
+        if (!n.in && tt < 0.07) v = -70 + (v + 70) * (tt / 0.07);
+        if (n.in) v -= 1.5 * Math.exp(-Math.pow(tt / 0.04, 2));
+        if (n.out) v -= 1.5 * Math.exp(-Math.pow((n.e - t) / 0.04, 2));
+        conf[k] = 0.95;
+      } else if (t >= n.e && !n.out) { const r = (t - n.e) / 0.14; if (r < 1) { v = n.lvl - 2 - 60 * r; conf[k] = 0.95; } }
+      ld[k] = v;
+    }
+    return { f0, ld, conf, N, direct: true };
+  }
+
   // The app's loudness (dB, -120 for silence) -> the model's scale: a comfortable bow level around -29 dB.
   function mapFeatures(F, octave) {
     const L = F.f0.length, v = [];
@@ -258,6 +316,11 @@
     const med = lds.length ? lds[lds.length >> 1] : -30, mm = ms.length ? ms[ms.length >> 1] : 64;
     let oct = 0;
     if (octave === 'auto' || octave == null) { while (mm + 12 * oct > 77) oct--; while (mm + 12 * oct < 57) oct++; } else oct = octave;
+    if (F.direct) {   // written notes, already in the model's own loudness
+      const f0 = new Float32Array(L), ld = new Float32Array(L);
+      for (let i = 0; i < L; i++) { f0[i] = Math.min(1900, Math.max(60, F.f0[i] * Math.pow(2, oct))); ld[i] = Math.min(-15, Math.max(-95, (F.ld[Math.max(0, i - 1)] + F.ld[i] + F.ld[Math.min(L - 1, i + 1)]) / 3)); }
+      return { f0, ld, oct };
+    }
     // A sung line has breaths, consonants and moments where the pitch reader loses the note. A bow does not stop for
     // those, so gaps shorter than 150 ms are bridged, and the voice's wide swings in level are evened out.
     const on = new Uint8Array(L);
@@ -304,5 +367,5 @@
     return { data: out, sampleRate: SR, backend: 'this device', oct: X.oct };
   }
 
-  root.SarangiAI = { load, render, controls, harmonics, bowNoise, grain, mapFeatures, unpack, SR, HOP, NH, NB };
+  root.SarangiAI = { load, render, perform, controls, harmonics, bowNoise, grain, mapFeatures, unpack, SR, HOP, NH, NB };
 })(typeof window !== 'undefined' ? window : globalThis);
