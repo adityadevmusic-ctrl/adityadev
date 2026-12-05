@@ -258,14 +258,32 @@
     const med = lds.length ? lds[lds.length >> 1] : -30, mm = ms.length ? ms[ms.length >> 1] : 64;
     let oct = 0;
     if (octave === 'auto' || octave == null) { while (mm + 12 * oct > 77) oct--; while (mm + 12 * oct < 57) oct++; } else oct = octave;
+    // A sung line has breaths, consonants and moments where the pitch reader loses the note. A bow does not stop for
+    // those, so gaps shorter than 150 ms are bridged, and the voice's wide swings in level are evened out.
+    const on = new Uint8Array(L);
+    for (const i of v) on[i] = 1;
+    for (let i = 0; i < L;) {
+      if (on[i]) { i++; continue; }
+      let j = i;
+      while (j < L && !on[j]) j++;
+      if (i > 0 && j < L && j - i <= 38) for (let k = i; k < j; k++) on[k] = 2;   // bridged
+      i = j;
+    }
     const f0 = new Float32Array(L), raw = new Float32Array(L);
     for (let i = 0; i < L; i++) {
       f0[i] = Math.min(1900, Math.max(60, F.f0[i] * Math.pow(2, oct)));
-      const sounding = F.ld[i] > -80 && (!F.conf || F.conf[i] > 0.5);
-      raw[i] = sounding ? Math.min(-14, Math.max(-58, -29 + (F.ld[i] - med) * 0.9)) : -95;
+      raw[i] = on[i] === 1 ? Math.min(-17, Math.max(-41, -29 + (F.ld[i] - med) * 0.55)) : -95;
     }
-    const ld = new Float32Array(L);   // soften the edges a little (12 ms)
-    for (let i = 0; i < L; i++) ld[i] = (raw[Math.max(0, i - 1)] + raw[i] + raw[Math.min(L - 1, i + 1)]) / 3;
+    for (let i = 0; i < L;) {   // across a bridged gap the level runs straight from one side to the other
+      if (on[i] !== 2) { i++; continue; }
+      let j = i;
+      while (j < L && on[j] === 2) j++;
+      for (let k = i; k < j; k++) raw[k] = raw[i - 1] + (raw[j] - raw[i - 1]) * (k - i + 1) / (j - i + 1);
+      i = j;
+    }
+    const ld = new Float32Array(L), R = 5, cs = new Float64Array(L + 1);   // 44 ms smoothing: no sudden dips, soft note edges
+    for (let i = 0; i < L; i++) cs[i + 1] = cs[i] + raw[i];
+    for (let i = 0; i < L; i++) { const a = Math.max(0, i - R), b = Math.min(L, i + R + 1); ld[i] = (cs[b] - cs[a]) / (b - a); }
     return { f0, ld, oct };
   }
 
