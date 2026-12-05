@@ -189,9 +189,9 @@
   }
 
   // octave: 'auto' (instrument's home range) or a shift in octaves from the performed pitch.
-  async function render(id, F, { octave = 'auto', onStatus } = {}) {
+  async function render(id, F, { octave = 'auto', style = true, onStatus } = {}) {
     // Our own Sarangi model: full 48 kHz, made on this device (js/sarangi.js). The AI engine only speeds it up.
-    if (id === 'sarangi') { await ready(onStatus).catch(() => null); return root.SarangiAI.render(F, { octave, onStatus }); }
+    if (id === 'sarangi') { await ready(onStatus).catch(() => null); return root.SarangiAI.render(F, { octave, style, onStatus }); }
     const backend = await ready(onStatus);
     const { graph, settings } = await model(id, onStatus);
     const tf = root.tf;

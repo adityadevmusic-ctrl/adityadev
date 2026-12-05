@@ -333,9 +333,74 @@
     return { f0, ld, oct };
   }
 
+  /* ---------- a sung line, played the way a sarangi player would play it ---------- */
+  // A voice jumps from note to note in a few milliseconds, wobbles widely on long notes and breaks at consonants.
+  // A sarangi rests steady on each note, slides between them and keeps the bow moving. This takes the sung
+  // notes and plays them that way: every note sits on its own sung pitch, notes of a phrase are joined by a
+  // meend (as long as the two notes allow), and long notes lean into a gentle andolan. The level stays the singer's.
+  function median(a) { const b = Array.from(a).sort((x, y) => x - y), n = b.length; return n % 2 ? b[n >> 1] : (b[n / 2 - 1] + b[n / 2]) / 2; }
+  function replay(X) {
+    const L = X.f0.length, FPS = 250, m = new Float64Array(L), snd = new Uint8Array(L), ms = new Float64Array(L);
+    for (let i = 0; i < L; i++) { m[i] = 69 + 12 * Math.log2(X.f0[i] / 440); snd[i] = X.ld[i] > -60 ? 1 : 0; }
+    for (let i = 0; i < L; i++) { const w = []; for (let k = -4; k <= 4; k++) w.push(m[Math.min(L - 1, Math.max(0, i + k))]); ms[i] = median(w); }
+    const segs = [];   // steady stretches while sounding = the sung notes
+    for (let i = 0; i < L;) {
+      if (!snd[i]) { i++; continue; }
+      let j = i;
+      const vals = [ms[i]];
+      while (j + 1 < L && snd[j + 1] && Math.abs(ms[j + 1] - median(vals)) < 0.6) { j++; vals.push(ms[j]); }
+      if (j - i + 1 >= 15) { const a = i + Math.floor(0.2 * (j - i)), b = j - Math.floor(0.2 * (j - i)); segs.push([i, j, median(ms.subarray(a, b + 1))]); }
+      i = j + 1;
+    }
+    if (segs.length < 1) return X;
+    const p = Float64Array.from(m), own = new Int32Array(L).fill(-1), bridge = new Uint8Array(L);
+    segs.forEach(([i, j, c], k) => { for (let t = i; t <= j; t++) { p[t] = c; own[t] = k; } });
+    for (let t = 0, k = 0; t < L; t++) {   // frames between notes take the nearer note
+      if (own[t] >= 0) continue;
+      while (k + 1 < segs.length && segs[k + 1][0] <= t) k++;
+      const a = segs[k], b = segs[k + 1];
+      if (t < a[0]) p[t] = a[2]; else if (!b) p[t] = a[2]; else p[t] = t - a[1] <= b[0] - t ? a[2] : b[2];
+    }
+    const S = u => 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, u)));
+    for (let k = 0; k + 1 < segs.length; k++) {
+      const a = segs[k], b = segs[k + 1], gap = b[0] - a[1] - 1, iv = b[2] - a[2];
+      if (gap > 40 || Math.abs(iv) < 0.5) continue;
+      const la = a[1] - a[0] + 1, lb = b[1] - b[0] + 1;
+      const W = Math.max(12, Math.floor(Math.min(FPS * (0.12 + 0.025 * Math.abs(iv)), 0.6 * Math.min(la, lb) + gap, FPS * 0.32)));
+      const c = Math.floor((a[1] + b[0]) / 2), s0 = c - Math.floor(W / 2);
+      for (let t = Math.max(0, s0); t < Math.min(L, s0 + W); t++) p[t] = a[2] + iv * S((t - s0 + 0.5) / W);
+      for (let t = a[1] + 1; t < b[0]; t++) bridge[t] = 1;
+    }
+    for (const [i, j] of segs) {
+      const n = j - i + 1;
+      if (n < 150) continue;
+      for (let q = 0; q < n; q++) {
+        const t = q / FPS, g = Math.min(1, Math.max(0, (t - 0.3) / 0.4)) * Math.min(1, Math.max(0, (n / FPS - t) / 0.15));
+        p[i + q] += 0.12 * g * Math.sin(2 * Math.PI * 4.6 * (t - 0.3));
+      }
+    }
+    const raw = Float64Array.from(X.ld);   // the bow carries across the short gap inside a meend
+    for (let i = 0; i < L;) {
+      if (!bridge[i]) { i++; continue; }
+      let j = i;
+      while (j < L && bridge[j]) j++;
+      const lo = Math.max(X.ld[Math.max(0, i - 1)], -45), hi = Math.max(X.ld[Math.min(L - 1, j)], -45);
+      for (let t = i; t < j; t++) raw[t] = lo + (hi - lo) * (t - i + 1) / (j - i + 1);
+      i = j;
+    }
+    const f0 = new Float32Array(L), ld = new Float32Array(L);
+    for (let i = 0; i < L; i++) {
+      f0[i] = 440 * Math.pow(2, (p[i] - 69) / 12);
+      let s = 0;
+      for (let k = -2; k <= 2; k++) s += raw[Math.min(L - 1, Math.max(0, i + k))];
+      ld[i] = s / 5;
+    }
+    return { f0, ld, oct: X.oct };
+  }
+
   // F: {f0 (Hz), ld (dB), conf} at 250 frames per second, as the app's AI panel makes them.
-  async function render(F, { octave = 'auto', source = 0, natural = 1, grainDb = -18, onStatus } = {}) {
-    const M = await load(onStatus), X = mapFeatures(F, octave);
+  async function render(F, { octave = 'auto', source = 0, natural = 1, grainDb = -18, style = true, onStatus } = {}) {
+    const M = await load(onStatus), X0 = mapFeatures(F, octave), X = style && !F.direct ? replay(X0) : X0;   // written notes are already played by perform()
     const say = p => { onStatus && onStatus(`The Sarangi is playing your part… ${Math.round(p * 100)}%`); return new Promise(r => setTimeout(r, 0)); };
     const C = await controls(M, X.f0, X.ld, source, p => say(p * 0.7));
     await say(0.7);
@@ -350,5 +415,5 @@
     return { data: out, sampleRate: SR, backend: 'this device', oct: X.oct };
   }
 
-  root.SarangiAI = { load, render, perform, controls, harmonics, bowNoise, grain, mapFeatures, unpack, SR, HOP, NH, NB };
+  root.SarangiAI = { load, render, perform, replay, controls, harmonics, bowNoise, grain, mapFeatures, unpack, SR, HOP, NH, NB };
 })(typeof window !== 'undefined' ? window : globalThis);

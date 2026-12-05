@@ -258,6 +258,7 @@ kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:line
         <div class="slider" title="Pulls the melody onto the notes of the key, while your vibrato stays"><label for="aitune">Pitch fix</label><input type="range" id="aitune" min="0" max="100" value="0"><output id="aituneo">0</output></div>
         <div class="slider" title="0 = straight tone, 100 = as you sang it, 200 = exaggerated"><label for="aivib">Vibrato</label><input type="range" id="aivib" min="0" max="200" value="100"><output id="aivibo">100</output></div>
         <div class="slider" title="0 = even volume, 100 = as you sang it, 200 = big swells and accents"><label for="aidyn">Dynamics</label><input type="range" id="aidyn" min="0" max="200" value="100"><output id="aidyno">100</output></div>
+        <label class="check" id="aistylewrap" title="Sarangi only: plays your sung notes the way a sarangi player would. Each note rests steady, notes are joined by a meend and long notes get a gentle andolan. Turn it off to follow your voice exactly."><input type="checkbox" id="aistyle" checked> Sarangi playing: steady notes and meend</label>
         <label class="check" title="Plays the matching recorded instrument quietly under the AI, for real bow and string tone"><input type="checkbox" id="ailayon" checked> Layer a real recorded <span id="laylabel">violin</span></label>
         <button class="btn primary big" id="aigo">Transform</button>
       </div>

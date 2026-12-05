@@ -738,6 +738,7 @@ const A = window.AITone;
 function renderAIModels() {
   const mi = I.LIST.find(i => i.id === LAYER[S.aiModel]);
   $('laylabel').textContent = mi ? mi.label.toLowerCase() : 'instrument';
+  $('aistylewrap').style.display = S.aiModel === 'sarangi' ? '' : 'none';
   $('aimodels').innerHTML = A.MODELS.map(m => `<button class="aimodel" style="--c:${m.c}" data-id="${m.id}" aria-pressed="${m.id === S.aiModel}"><b>${m.label}</b><small>${m.note}</small></button>`).join('');
 }
 function aiSrcChanged() {
@@ -772,7 +773,7 @@ async function aiGo() {
       : A.fromNotes(S.notes, { expr: S.expr });
     const feats = A.shape(raw, { snap: P.snapper(S.key, S.scale), glide: 1 - $('aitune').value / 100, vibrato: $('aivib').value / 100, dynamics: $('aidyn').value / 100 });
     const oct = $('aioct').value;
-    const r = await A.render(S.aiModel, feats, { octave: oct === 'auto' ? 'auto' : +oct, onStatus: say });
+    const r = await A.render(S.aiModel, feats, { octave: oct === 'auto' ? 'auto' : +oct, style: $('aistyle').checked, onStatus: say });
     const data = r.data instanceof Float32Array ? r.data : Float32Array.from(r.data);
     const buf = c.createBuffer(1, data.length, r.sampleRate);
     buf.copyToChannel(data, 0);
@@ -804,6 +805,7 @@ $('aiuse').onchange = () => { if (S.playing) play(S.pos); draw(); };
 $('aitune').oninput = $('aivib').oninput = $('aidyn').oninput = () => { mix(); if (S.ai) { $('aibadge').hidden = false; $('aibadge').textContent = 'Settings changed: transform again'; } };
 $('ailvl').oninput = $('aiair').oninput = $('ailay').oninput = () => mix();
 $('ailayon').onchange = () => { if (S.playing) play(S.pos); };
+$('aistyle').onchange = () => { if (S.ai) { $('aibadge').hidden = false; $('aibadge').textContent = 'Settings changed: transform again'; } };
 $('key').innerHTML = P.NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('');
 $('scale').innerHTML = Object.keys(P.SCALES).map(s => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join('');
 
