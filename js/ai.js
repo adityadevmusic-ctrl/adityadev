@@ -10,7 +10,8 @@
     { id: 'violin', label: 'Violin', note: 'Bowed, singing tone', c: '#d9843b' },
     { id: 'flute', label: 'Flute', note: 'Airy and pure', c: '#4fe0c6' },
     { id: 'trumpet', label: 'Trumpet', note: 'Bright brass', c: '#ffd166' },
-    { id: 'tenor_saxophone', label: 'Tenor sax', note: 'Warm and breathy', c: '#ff9ac1' }
+    { id: 'tenor_saxophone', label: 'Tenor sax', note: 'Warm and breathy', c: '#ff9ac1' },
+    { id: 'sarangi', label: 'Sarangi', note: 'Our own recordings · works offline', c: '#e0a04f' }
   ];
   const SR = 16000, HOP = 64, FPS = SR / HOP, WIN = 1024;   // 250 frames per second
   const CHUNK = 1250, XFADE = SR;                            // 5 s per model pass, 1 s crossfade
@@ -189,6 +190,8 @@
 
   // octave: 'auto' (instrument's home range) or a shift in octaves from the performed pitch.
   async function render(id, F, { octave = 'auto', onStatus } = {}) {
+    // Our own Sarangi model: full 48 kHz, made on this device (js/sarangi.js). The AI engine only speeds it up.
+    if (id === 'sarangi') { await ready(onStatus).catch(() => null); return root.SarangiAI.render(F, { octave, onStatus }); }
     const backend = await ready(onStatus);
     const { graph, settings } = await model(id, onStatus);
     const tf = root.tf;

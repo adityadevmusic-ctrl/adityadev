@@ -1,0 +1,290 @@
+/* Sarangi: our own tone model, trained on our own recordings. Runs on this device, no internet or GPU needed.
+   A small network turns the pitch and loudness curves (250 frames a second) into the level of 120 harmonics
+   and a noise colour for the bow; this file then builds the sound from them at 48 kHz and adds the learned
+   body-and-room tail. Files: models/sarangi/manifest.json, weights.bin, reverb.bin (and texture.bin when present). */
+(function (root) {
+  const BASE = 'models/sarangi/';
+  const SR = 48000, HOP = 192, NH = 120, NB = 129, H = 512, E = 16, FIR = 2 * (NB - 1);
+  let loaded = null;
+
+  /* ---------- loading ---------- */
+  function half(u16) {   // float16 -> float32
+    const out = new Float32Array(u16.length);
+    for (let i = 0; i < u16.length; i++) {
+      const h = u16[i], s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
+      out[i] = e === 0 ? s * f * 5.960464477539063e-8 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * Math.pow(2, e - 15);
+    }
+    return out;
+  }
+  function unpack(manifest, weights, reverb) {
+    const all = half(new Uint16Array(weights)), W = {};
+    for (const [name, t] of Object.entries(manifest.tensors)) {
+      const n = t.shape.reduce((a, b) => a * b, 1);
+      W[name] = all.subarray(t.offset / 2, t.offset / 2 + n);
+    }
+    return { manifest, W, reverb: reverb ? new Float32Array(reverb) : null, texture: null };
+  }
+  function load(onStatus) {
+    if (!loaded) {
+      loaded = (async () => {
+        onStatus && onStatus('Loading the Sarangi model…');
+        const get = (f, type) => fetch(BASE + f).then(r => { if (!r.ok) throw new Error('Could not load ' + f); return r[type](); });
+        const [manifest, weights, reverb] = await Promise.all([get('manifest.json', 'json'), get('weights.bin', 'arrayBuffer'), get('reverb.bin', 'arrayBuffer')]);
+        const M = unpack(manifest, weights, reverb);
+        if (manifest.texture) try { M.texture = new Int16Array(await get('texture.bin', 'arrayBuffer')); } catch (e) {}
+        return M;
+      })();
+      loaded.catch(() => { loaded = null; });
+    }
+    return loaded;
+  }
+
+  /* ---------- the network ---------- */
+  // Y[t] = W · X[t] + b for every frame t. W is (nout × nin), row by row.
+  const cache = new WeakMap();   // weight array -> engine tensors
+  function denseFast(tf, X, T, nin, W, b, nout) {
+    let c = cache.get(W);
+    if (!c) { c = { w: tf.tensor2d(W, [nout, nin]), b: tf.tensor1d(b) }; cache.set(W, c); }
+    const Y = new Float32Array(T * nout), STEP = 500;
+    for (let a = 0; a < T; a += STEP) {
+      const n = Math.min(STEP, T - a);
+      const y = tf.tidy(() => tf.matMul(tf.tensor2d(X.subarray(a * nin, (a + n) * nin), [n, nin]), c.w, false, true).add(c.b));
+      Y.set(y.dataSync(), a * nout); y.dispose();
+    }
+    return Y;
+  }
+  function dense(X, T, nin, W, b, nout) {
+    if (root.tf && root.tf.matMul && nin >= 64 && T >= 16 && !dense.slow) { try { return denseFast(root.tf, X, T, nin, W, b, nout); } catch (e) { dense.slow = true; } }
+    const Y = new Float32Array(T * nout);
+    for (let t = 0; t < T; t++) {
+      const xo = t * nin, yo = t * nout;
+      for (let o = 0; o < nout; o++) {
+        const wo = o * nin;
+        let s0 = 0, s1 = 0, s2 = 0, s3 = 0, i = 0;
+        for (; i + 3 < nin; i += 4) {
+          s0 += W[wo + i] * X[xo + i]; s1 += W[wo + i + 1] * X[xo + i + 1];
+          s2 += W[wo + i + 2] * X[xo + i + 2]; s3 += W[wo + i + 3] * X[xo + i + 3];
+        }
+        for (; i < nin; i++) s0 += W[wo + i] * X[xo + i];
+        Y[yo + o] = s0 + s1 + s2 + s3 + b[o];
+      }
+    }
+    return Y;
+  }
+  function normAct(Y, T, n, g, b) {   // layer norm, then leaky ReLU
+    for (let t = 0; t < T; t++) {
+      const o = t * n;
+      let m = 0, v = 0;
+      for (let i = 0; i < n; i++) m += Y[o + i];
+      m /= n;
+      for (let i = 0; i < n; i++) { const d = Y[o + i] - m; v += d * d; }
+      const sd = 1 / Math.sqrt(v / n + 1e-5);
+      for (let i = 0; i < n; i++) { const z = (Y[o + i] - m) * sd * g[i] + b[i]; Y[o + i] = z > 0 ? z : 0.01 * z; }
+    }
+    return Y;
+  }
+  function mlp(W, name, X, T, nin) {
+    let Y = X, n = nin;
+    for (const k of [0, 3, 6]) {
+      Y = normAct(dense(Y, T, n, W[`${name}.${k}.weight`], W[`${name}.${k}.bias`], H), T, H, W[`${name}.${k + 1}.weight`], W[`${name}.${k + 1}.bias`]);
+      n = H;
+    }
+    return Y;
+  }
+  const sig = x => 1 / (1 + Math.exp(-x));
+  const expSig = x => 2 * Math.pow(sig(x), Math.LN10) + 1e-7;
+
+  // Pitch (Hz) and loudness (dB, the model's own scale) per frame -> harmonic levels, bow-noise colour, bow jitter.
+  async function controls(M, f0, ld, src, tick) {
+    const W = M.W, T = f0.length;
+    const xf = new Float32Array(T), xl = new Float32Array(T);
+    for (let t = 0; t < T; t++) { xf[t] = (69 + 12 * Math.log2(Math.max(20, f0[t]) / 440)) / 127; xl[t] = (ld[t] + 80) / 80; }
+    const a = mlp(W, 'mf', xf, T, 1), b = mlp(W, 'ml', xl, T, 1);
+    tick && await tick(0.1);
+    const emb = W['emb.weight'].subarray(src * E, src * E + E), IN = 2 * H + E, G = 3 * H;
+    const xin = new Float32Array(T * IN);
+    for (let t = 0; t < T; t++) { xin.set(a.subarray(t * H, t * H + H), t * IN); xin.set(b.subarray(t * H, t * H + H), t * IN + H); xin.set(emb, t * IN + 2 * H); }
+    const gi = dense(xin, T, IN, W['gru.weight_ih_l0'], W['gru.bias_ih_l0'], G);
+    tick && await tick(0.35);
+    // the recurrent part runs frame by frame
+    const Whh = W['gru.weight_hh_l0'], bhh = W['gru.bias_hh_l0'], g = new Float32Array(T * H), h = new Float32Array(H), gh = new Float32Array(G);
+    for (let t = 0; t < T; t++) {
+      for (let o = 0; o < G; o++) {
+        const wo = o * H;
+        let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (let i = 0; i < H; i += 4) { s0 += Whh[wo + i] * h[i]; s1 += Whh[wo + i + 1] * h[i + 1]; s2 += Whh[wo + i + 2] * h[i + 2]; s3 += Whh[wo + i + 3] * h[i + 3]; }
+        gh[o] = s0 + s1 + s2 + s3 + bhh[o];
+      }
+      const io = t * G;
+      for (let i = 0; i < H; i++) {
+        const r = sig(gi[io + i] + gh[i]), z = sig(gi[io + H + i] + gh[H + i]), n = Math.tanh(gi[io + 2 * H + i] + r * gh[2 * H + i]);
+        h[i] = (1 - z) * n + z * h[i];
+      }
+      g.set(h, t * H);
+      if (tick && t % 250 === 249) await tick(0.35 + 0.3 * t / T);
+    }
+    const ZIN = 3 * H + E, zin = new Float32Array(T * ZIN);
+    for (let t = 0; t < T; t++) { zin.set(g.subarray(t * H, t * H + H), t * ZIN); zin.set(xin.subarray(t * IN, t * IN + IN), t * ZIN + H); }
+    const z = mlp(W, 'mo', zin, T, ZIN);
+    tick && await tick(0.85);
+    const NO = 1 + NH + NB, o = dense(z, T, H, W['out.weight'], W['out.bias'], NO), o2 = dense(z, T, H, W['out2.weight'], W['out2.bias'], 2);
+    const ha = new Float32Array(T * NH), nz = new Float32Array(T * NB), jit = new Float32Array(T);
+    for (let t = 0; t < T; t++) {
+      const amp = expSig(o[t * NO]);
+      let sum = 1e-7;
+      for (let k = 0; k < NH; k++) { const v = f0[t] * (k + 1) < SR * 0.47 ? expSig(o[t * NO + 1 + k]) : 0; ha[t * NH + k] = v; sum += v; }
+      for (let k = 0; k < NH; k++) ha[t * NH + k] *= amp / sum;
+      for (let k = 0; k < NB; k++) nz[t * NB + k] = expSig(o[t * NO + 1 + NH + k] - 5);
+      jit[t] = sig(o2[t * 2]) * 40;   // cents
+    }
+    return { ha, nz, jit };
+  }
+
+  /* ---------- building the sound ---------- */
+  function gauss() { let u = 0; while (!u) u = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random()); }
+
+  function harmonics(f0, ha, jit, natural) {
+    const T = f0.length, N = T * HOP, y = new Float32Array(N), f = new Float32Array(T);
+    for (let t = 0; t < T; t++) f[t] = f0[t] * Math.pow(2, natural * jit[t] * gauss() / 1200);   // the bow's slight unsteadiness
+    let ph = 0;
+    const TWO = 2 * Math.PI;
+    for (let i = 0; i < N; i++) {
+      // frame values sit at the middle of each hop; in between they are joined by straight lines
+      let p = (i + 0.5) / HOP - 0.5;
+      if (p < 0) p = 0; else if (p > T - 1) p = T - 1;
+      const j = Math.floor(p), u = p - j, j1 = j + 1 < T ? j + 1 : j;
+      const fi = f[j] + (f[j1] - f[j]) * u;
+      ph += TWO * fi / SR; if (ph > TWO) ph -= TWO;
+      const K = Math.min(NH, Math.floor(SR * 0.47 / fi)), a0 = j * NH, a1 = j1 * NH, c2 = 2 * Math.cos(ph);
+      let s1 = Math.sin(ph), s0 = 0, out = 0;   // sin(k·ph) by recurrence
+      for (let k = 0; k < K; k++) {
+        const amp = ha[a0 + k] + (ha[a1 + k] - ha[a0 + k]) * u;
+        out += amp * s1;
+        const s2 = c2 * s1 - s0; s0 = s1; s1 = s2;
+      }
+      y[i] = out;
+    }
+    return y;
+  }
+
+  let cosT = null, hann = null;
+  function bowNoise(nz, y) {
+    const T = nz.length / NB, N = T * HOP;
+    if (!cosT) {
+      cosT = new Float32Array(FIR); hann = new Float32Array(FIR);
+      for (let n = 0; n < FIR; n++) { cosT[n] = Math.cos(2 * Math.PI * n / FIR); hann[n] = 0.5 - 0.5 * Math.cos(2 * Math.PI * n / FIR); }
+    }
+    const ir = new Float32Array(FIR), fr = new Float32Array(HOP), acc = new Float32Array(N + FIR + HOP);
+    for (let t = 0; t < T; t++) {
+      const m = nz.subarray(t * NB, t * NB + NB);
+      // a zero-phase filter with this frame's noise colour
+      for (let n = 0; n < FIR; n++) {
+        let s = m[0] + m[NB - 1] * (n & 1 ? -1 : 1);
+        for (let k = 1; k < NB - 1; k++) s += 2 * m[k] * cosT[(k * n) % FIR];
+        ir[(n + FIR / 2) % FIR] = s / FIR;
+      }
+      for (let n = 0; n < FIR; n++) ir[n] *= hann[n];
+      for (let i = 0; i < HOP; i++) fr[i] = Math.random() * 2 - 1;
+      const off = t * HOP;
+      for (let i = 0; i < HOP; i++) { const v = fr[i]; for (let n = 0; n < FIR; n++) acc[off + i + n] += v * ir[n]; }
+    }
+    for (let i = 0; i < N; i++) y[i] += acc[i + FIR / 2];
+    return y;
+  }
+
+  // The learned body-and-room tail, added to the dry sound.
+  async function tail(M, y, src) {
+    const Ctx = root.OfflineAudioContext || root.webkitOfflineAudioContext, L = M.manifest.reverbLength;
+    if (!Ctx || !M.reverb) return y;
+    const ctx = new Ctx(1, y.length, SR), dry = ctx.createBuffer(1, y.length, SR), ir = ctx.createBuffer(1, L, SR);
+    dry.copyToChannel(y, 0); ir.copyToChannel(M.reverb.subarray(src * L, src * L + L), 0);
+    const s = ctx.createBufferSource(), c = ctx.createConvolver();
+    c.normalize = false; c.buffer = ir; s.buffer = dry; s.connect(c); c.connect(ctx.destination); s.connect(ctx.destination); s.start();
+    return (await ctx.startRendering()).getChannelData(0);
+  }
+
+  // What the harmonics cannot make: the bow's grain and the instrument's own ring, taken from the real held notes
+  // (one short loop per recorded note). It follows the nearest note slowly, so a meend never makes it jump.
+  function grain(M, f0, y, level) {
+    const tx = M.manifest.texture, bank = M.texture;
+    if (!tx || !bank || level <= 0) return y;
+    const T = f0.length, R = tx.roots, LEN = tx.length, K = SR / tx.sampleRate, sc = 1 / (32767 * tx.scale);
+    const m = new Float32Array(T), near = new Int16Array(T), duck = new Float32Array(T), env = new Float32Array(T);
+    for (let t = 0; t < T; t++) m[t] = 69 + 12 * Math.log2(f0[t] / 440);
+    const W = 40, tmp = [];
+    for (let t = 0; t < T; t++) {
+      tmp.length = 0;
+      for (let i = Math.max(0, t - W); i < Math.min(T, t + W + 1); i += 4) tmp.push(m[i]);
+      tmp.sort((a, b) => a - b);
+      const med = tmp[tmp.length >> 1];
+      let bi = 0;
+      for (let i = 1; i < R.length; i++) if (Math.abs(R[i] - med) < Math.abs(R[bi] - med)) bi = i;
+      near[t] = bi;
+      const slope = Math.abs(m[Math.min(T - 1, t + 5)] - m[Math.max(0, t - 5)]) * 25;   // semitones per second
+      duck[t] = slope > 8 ? 0.5 : 1;
+      let e = 0;
+      for (let i = t * HOP; i < (t + 1) * HOP; i++) e += y[i] * y[i];
+      env[t] = Math.sqrt(e / HOP);
+    }
+    // each note's loop fades in and out over about 150 ms
+    const g = new Float32Array(R.length), a = 1 - Math.exp(-1 / (0.15 * 250)), pos = new Float64Array(R.length), amp = Math.pow(10, level / 20);
+    let es = 0, ds = 1;
+    for (let t = 0; t < T; t++) {
+      es += (env[t] - es) * 0.2; ds += (duck[t] - ds) * 0.1;
+      const base = es * ds * amp;
+      for (let r = 0; r < R.length; r++) {
+        g[r] += ((near[t] === r ? 1 : 0) - g[r]) * a;
+        if (g[r] < 1e-3) continue;
+        const o = r * LEN, gg = g[r] * base * sc;
+        let p = pos[r];
+        for (let i = t * HOP; i < (t + 1) * HOP; i++) {
+          const j = Math.floor(p), u = p - j, s0 = bank[o + j % LEN], s1 = bank[o + (j + 1) % LEN];
+          y[i] += (s0 + (s1 - s0) * u) * gg;
+          p += 1 / K;
+        }
+        pos[r] = p % LEN;
+      }
+    }
+    return y;
+  }
+
+  /* ---------- from the app's performance curves ---------- */
+  const midi = f => 69 + 12 * Math.log2(f / 440);
+  // The app's loudness (dB, -120 for silence) -> the model's scale: a comfortable bow level around -29 dB.
+  function mapFeatures(F, octave) {
+    const L = F.f0.length, v = [];
+    for (let i = 0; i < L; i++) if (F.ld[i] > -80 && (!F.conf || F.conf[i] > 0.5)) v.push(i);
+    const lds = v.map(i => F.ld[i]).sort((a, b) => a - b), ms = v.map(i => midi(F.f0[i])).sort((a, b) => a - b);
+    const med = lds.length ? lds[lds.length >> 1] : -30, mm = ms.length ? ms[ms.length >> 1] : 64;
+    let oct = 0;
+    if (octave === 'auto' || octave == null) { while (mm + 12 * oct > 77) oct--; while (mm + 12 * oct < 57) oct++; } else oct = octave;
+    const f0 = new Float32Array(L), raw = new Float32Array(L);
+    for (let i = 0; i < L; i++) {
+      f0[i] = Math.min(1900, Math.max(60, F.f0[i] * Math.pow(2, oct)));
+      const sounding = F.ld[i] > -80 && (!F.conf || F.conf[i] > 0.5);
+      raw[i] = sounding ? Math.min(-14, Math.max(-58, -29 + (F.ld[i] - med) * 0.9)) : -95;
+    }
+    const ld = new Float32Array(L);   // soften the edges a little (12 ms)
+    for (let i = 0; i < L; i++) ld[i] = (raw[Math.max(0, i - 1)] + raw[i] + raw[Math.min(L - 1, i + 1)]) / 3;
+    return { f0, ld, oct };
+  }
+
+  // F: {f0 (Hz), ld (dB), conf} at 250 frames per second, as the app's AI panel makes them.
+  async function render(F, { octave = 'auto', source = 0, natural = 1, grainDb = -18, onStatus } = {}) {
+    const M = await load(onStatus), X = mapFeatures(F, octave);
+    const say = p => { onStatus && onStatus(`The Sarangi is playing your part… ${Math.round(p * 100)}%`); return new Promise(r => setTimeout(r, 0)); };
+    const C = await controls(M, X.f0, X.ld, source, p => say(p * 0.7));
+    await say(0.7);
+    let y = harmonics(X.f0, C.ha, C.jit, natural);
+    await say(0.85);
+    bowNoise(C.nz, y);
+    await say(0.95);
+    y = await tail(M, y, source);
+    const out = grain(M, X.f0, Float32Array.from(y), grainDb), n = out.length, edge = Math.min(480, n >> 1);
+    for (let i = 0; i < edge; i++) { out[i] *= i / edge; out[n - 1 - i] *= i / edge; }
+    for (let i = 0; i < n; i++) out[i] = Math.tanh(out[i] * 3.5);   // lift to a normal playing level, with a soft ceiling
+    return { data: out, sampleRate: SR, backend: 'this device', oct: X.oct };
+  }
+
+  root.SarangiAI = { load, render, controls, harmonics, bowNoise, grain, mapFeatures, unpack, SR, HOP, NH, NB };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -12,6 +12,7 @@
     xLegatoFade: 0.04, portamento: true, glideRate: 0.06, transpose: 0, gainDb: 0 };
   const LEGATO_GAP = 0.04;     // notes this close are played connected
   const STACCATO = 0.2;        // shorter notes use the staccato samples when the pack has them
+  const GLIDE = 1.8;           // a preset's glideRate covers the middle of the slide; the whole S-shaped slide takes about this much longer
   const PROGRAM = { sarangi: 110, violin: 40, cello: 42, bansuri: 73, flute: 73, nadaswaram: 111, shehnai: 111, shanai: 111,
     veena: 104, sitar: 104, sarod: 104, santoor: 15, harmonium: 21, esraj: 110, dilruba: 110 };
 
@@ -134,19 +135,26 @@
     lp.frequency.value = 2800 + Math.pow(vel / 127, 2) * 17000;   // softer notes are a little darker
     src.connect(lp); lp.connect(g); g.connect(dest);
     g.gain.value = 0;
-    src.start(when, Math.min(offset, Math.max(0, z.buf.duration - 0.05)));
+    const off = Math.min(offset, Math.max(0, z.buf.duration - 0.05));
+    src.start(when, off);
     const peak = lin(D.sound.gainDb || 0) * Math.pow(vel / 127, 1.3) * 2.2;   // pack samples are recorded with headroom
-    return { src, g, z, root: z.root, peak, level: peak * Math.min(1, D.sound.sustain ?? 1),
+    return { src, g, z, root: z.root, peak, t0: when, off, level: peak * Math.min(1, D.sound.sustain ?? 1),
       stop: t => { try { src.stop(t); } catch (e) {} } };
   }
 
+  // An S-shaped glide between two pitches (in cents), like a finger sliding along a string.
+  function slide(param, from, to, when, dur) {
+    const n = 24, c = new Float32Array(n);
+    for (let i = 0; i < n; i++) c[i] = from + (to - from) * (0.5 - 0.5 * Math.cos(Math.PI * i / (n - 1)));
+    try { param.setValueCurveAtTime(c, when, dur); }
+    catch (e) { param.setValueAtTime(from, when); param.linearRampToValueAtTime(to, when + dur); }
+  }
   // Pitch: optional glide from the previous note, then the note's own pitch curve.
   function pitch(v, when, midi, curve, dur, fromMidi, glide) {
     const p = v.src.detune, b = (midi - v.root) * 100;
     let t0 = 0;
     if (fromMidi != null && glide > 0) {
-      p.setValueAtTime((fromMidi - v.root) * 100, when);
-      p.linearRampToValueAtTime(b + valueAt(curve, glide), when + glide);
+      slide(p, (fromMidi - v.root) * 100, b + valueAt(curve, glide), when, glide);
       t0 = glide;
     } else p.setValueAtTime(b + valueAt(curve, 0), when);
     if (!curve) return;
@@ -186,13 +194,14 @@
       const connected = prev && s.mono && !short && n.start - prev.end < LEGATO_GAP && prev.note !== midi;
       if (prev && !connected) release(prev.v, Math.min(prev.end, n.start), s.release);
       const fade = Math.max(0.006, s.xLegatoFade || 0.03);
-      const v = voice(ctx, dest, D, midi, n.vel ?? 96, n.start, { short, offset: connected && s.legato ? v0offset(prev, D, midi) : 0 });
+      const v = voice(ctx, dest, D, midi, n.vel ?? 96, n.start, { short, offset: connected && s.legato ? v0offset(prev.v, D, midi, n.start) : 0 });
       if (connected) {
-        const glide = s.portamento ? Math.max(0, s.glideRate) : 0;
+        const glide = s.portamento ? Math.max(0, s.glideRate) * GLIDE : 0;
         pitch(v, n.start, midi, curve, dur, prev.midi, glide);
         // old voice glides along and fades out, new voice fades in
         const o = prev.v, target = midi + valueAt(curve, glide) / 100;
-        if (glide > 0) o.src.detune.linearRampToValueAtTime((target - o.root) * 100, n.start + glide);
+        // hold the old pitch until the join, otherwise the ramp starts at the note's beginning and the whole note drifts
+        if (glide > 0) slide(o.src.detune, (prev.midi - o.root) * 100, (target - o.root) * 100, n.start, glide);
         o.g.gain.setValueAtTime(o.peak, n.start);
         o.g.gain.linearRampToValueAtTime(0, n.start + (s.xLegato ? fade : 0.006));
         o.stop(n.start + Math.max(fade, glide) + 0.05);
@@ -209,16 +218,22 @@
     if (prev) release(prev.v, prev.end, s.release);
     return handles;
   }
-  // Legato notes skip the new sample's attack: start inside its sustained part.
-  function v0offset(prev, D, midi) { const z = nearest(D.zones, midi); return z.loop ? z.ls : 0.25; }
+  // Legato notes skip the new sample's attack. Looped (bowed, blown) samples start in their sustained part.
+  // Unlooped (plucked) samples carry on from where the old note had got to, so the one pluck keeps dying
+  // away across the slide instead of jumping back up in level.
+  function v0offset(old, D, midi, t) {
+    const z = nearest(D.zones, midi);
+    if (z.loop) return z.ls;
+    return old ? Math.max(0.05, old.off + (t - old.t0)) : 0.25;
+  }
 
   /* Live playing (keys, MIDI, voice monitor): monophonic, a new note glides from the held one. */
   const held = new WeakMap();   // dest -> {v, midi}
   function noteOn(ctx, dest, D, midi0, vel) {
     const s = D.sound, midi = midi0 + (s.transpose || 0), now = ctx.currentTime, cur = held.get(dest);
     const connected = cur && s.mono;
-    const v = voice(ctx, dest, D, midi, vel, now, { offset: connected && s.legato ? v0offset(null, D, midi) : 0 });
-    const fade = Math.max(0.006, s.xLegatoFade || 0.03), glide = s.portamento ? s.glideRate : 0;
+    const v = voice(ctx, dest, D, midi, vel, now, { offset: connected && s.legato ? v0offset(cur.v, D, midi, now) : 0 });
+    const fade = Math.max(0.006, s.xLegatoFade || 0.03), glide = s.portamento ? Math.max(0, s.glideRate) * GLIDE : 0;
     if (connected) {
       const o = cur.v;
       pitch(v, now, midi, null, 9, cur.midi, glide);

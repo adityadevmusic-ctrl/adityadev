@@ -80,7 +80,7 @@ function mix(b = bus) {
   if (!b) return;
   const v = $('vol').value / 100, r = $('verb').value / 100, x = $('vox').value / 100;
   b.inp.gain.value = v; b.wet.gain.value = r * 0.9; b.dry.gain.value = 1 - r * 0.35; b.vox.gain.value = x; b.ai.gain.value = $('ailvl').value / 100;
-  b.aiWet.gain.value = r * 0.5; b.air.gain.value = ($('aiair').value / 100) * 0.5; b.layer.gain.value = $('ailay').value / 100;
+  b.aiWet.gain.value = r * 0.5; b.air.gain.value = (S.ai && S.ai.model === 'sarangi' ? 0 : $('aiair').value / 100) * 0.5;   // the Sarangi model is full-range already b.layer.gain.value = $('ailay').value / 100;
 }
 function audio() {
   if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); bus = chain(ac); }
@@ -776,6 +776,7 @@ async function aiGo() {
     const buf = c.createBuffer(1, data.length, r.sampleRate);
     buf.copyToChannel(data, 0);
     S.ai = { buf, model: S.aiModel, src, stamp: src === 'notes' ? snap() : null, oct: r.oct || 0 };
+    mix();
     // Hybrid: put the matching real instrument recording in the rack, so it can play under the AI.
     const mi = I.LIST.find(i => i.id === LAYER[S.aiModel]);
     if ($('ailayon').checked && mi && S.inst.id !== mi.id) { say(`Loading the recorded ${mi.label.toLowerCase()} to layer underneath…`); await pickInst(mi, true); }
