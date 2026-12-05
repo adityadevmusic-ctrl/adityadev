@@ -67,6 +67,10 @@
   // Parse the soundfont JS as data (regex), never eval it.
   function load(ctx, inst, onProgress) {
     if (inst.id.startsWith('synth:')) return Promise.resolve({});
+    if (inst.pack && !cache[inst.id]) {
+      cache[inst.id] = Packs.load(ctx, inst.pack, p => onProgress && onProgress(p));
+      cache[inst.id].catch(() => delete cache[inst.id]);
+    }
     if (!cache[inst.id]) {
       cache[inst.id] = (async () => {
         const txt = await fetchWithProgress(SF_URL(inst.id), b => onProgress && onProgress(`${(b / 1048576).toFixed(1)} MB`));
@@ -140,6 +144,7 @@
 
   // Schedule one note. Returns a handle with cancel().
   function play(ctx, dest, inst, samples, midi, when, dur, vel, curve) {
+    if (inst.pack) { const [h] = Packs.schedule(ctx, dest, samples, [{ start: when, dur, midi, vel, curve }]); return h; }
     const v = inst.id.startsWith('synth:') ? synthVoice(ctx, dest, inst, midi, when, vel) : sampleVoice(ctx, dest, inst, samples, midi, when, vel, dur);
     const att = inst.attack, rel = inst.release, end = when + dur;
     v.g.gain.setValueAtTime(0, when);
@@ -155,6 +160,7 @@
 
   // Live note (MIDI / keyboard / voice monitor).
   function noteOn(ctx, dest, inst, samples, midi, vel) {
+    if (inst.pack) return Packs.noteOn(ctx, dest, samples, midi, vel);
     const now = ctx.currentTime;
     const v = inst.id.startsWith('synth:') ? synthVoice(ctx, dest, inst, midi, now, vel) : sampleVoice(ctx, dest, inst, samples, midi, now, vel, inst.sustain ? 99 : null);
     v.g.gain.setValueAtTime(0, now);
@@ -183,5 +189,14 @@
     return b;
   }
 
-  root.Instruments = { LIST, load, isLoaded, play, noteOn, impulse };
+  // Register a sound pack (from Packs.scan) as an instrument; replaces one with the same name.
+  function addPack(pack) {
+    const id = 'pack:' + pack.name, old = LIST.findIndex(i => i.id === id);
+    const s = pack.sound, inst = { id, label: pack.name, family: 'Sound packs', program: pack.program, sustain: true, attack: s.attack, release: s.release, pack };
+    delete cache[id];
+    if (old >= 0) LIST[old] = inst; else LIST.unshift(inst);
+    return inst;
+  }
+
+  root.Instruments = { LIST, load, isLoaded, play, noteOn, impulse, addPack };
 })(window);

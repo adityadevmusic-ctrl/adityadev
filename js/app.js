@@ -1,6 +1,6 @@
 {
 const $ = id => document.getElementById(id);
-const P = window.Pitch, I = window.Instruments, X = window.Exporter;
+const P = window.Pitch, I = window.Instruments, X = window.Exporter, PK = window.Packs;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 const S = {
@@ -90,8 +90,9 @@ function audio() {
 
 /* ---------- instruments ---------- */
 function renderInsts() {
-  const C = { Keys: '#f6efe6', Strings: '#d9843b', Winds: '#4fe0c6', Brass: '#ffd166', Plucked: '#c9935a', World: '#ff6a4d', Percussion: '#b58cff', Voices: '#ff9ac1', 'Synth (offline)': '#5aa8ff' };
-  $('insts').innerHTML = I.LIST.map(i => `<button class="inst" style="--c:${C[i.family] || '#ff6a4d'}" data-id="${i.id}" aria-pressed="${i.id === S.inst.id}"><b>${i.label}</b><small>${i.family}</small></button>`).join('');
+  const C = { Keys: '#f6efe6', Strings: '#d9843b', Winds: '#4fe0c6', Brass: '#ffd166', Plucked: '#c9935a', World: '#ff6a4d', Percussion: '#b58cff', Voices: '#ff9ac1', 'Synth (offline)': '#5aa8ff', 'Sound packs': '#ffd166' };
+  const esc = t => String(t).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);   // pack names come from files
+  $('insts').innerHTML = I.LIST.map(i => `<button class="inst" style="--c:${C[i.family] || '#ff6a4d'}" data-id="${esc(i.id)}" aria-pressed="${i.id === S.inst.id}"><b>${esc(i.label)}</b><small>${esc(i.family)}</small></button>`).join('');
 }
 async function pickInst(inst, quiet) {
   const prev = S.inst, log = $('ilog');
@@ -109,6 +110,19 @@ async function pickInst(inst, quiet) {
     S.inst = fb; S.samples = await I.load(audio(), fb).catch(() => null); renderInsts();
     log.textContent = `Couldn't download the ${inst.label} samples (offline?). Using ${fb.label}; the synth instruments work without internet.`;
   }
+}
+// Sound packs: pick a folder or a .zip; every map.json inside becomes an instrument.
+async function loadPacks(entries, label) {
+  const log = $('ilog');
+  try {
+    log.textContent = `Reading ${label}…`;
+    const packs = await PK.scan(entries);
+    if (!packs.length) { log.textContent = `No instrument found in ${label}. A pack needs a map.json, a Presets folder and a Samples folder.`; return; }
+    const insts = packs.map(p => I.addPack(p));
+    renderInsts();
+    toast(`Added ${insts.map(i => i.label).join(', ')}`);
+    await pickInst(insts[0]);
+  } catch (e) { log.textContent = `Couldn't read ${label}: ${e.message}`; }
 }
 function audition(midi, dur = 0.35) {
   if (!S.samples || S.playing) return;
@@ -140,6 +154,13 @@ function stopMetro() { clearInterval(metro); metro = 0; }
 
 /* ---------- playback ---------- */
 let sched = [], voiceSrc = null;
+// Schedule notes at ctx time t0 (+ offset from 'from'). Sound packs get the whole phrase so notes can connect legato.
+function playNotes(c, dest, t0, from, shift = 0) {
+  const list = S.notes.filter(n => n.start >= from - 0.005)
+    .map(n => ({ start: t0 + n.start - from, dur: n.dur, midi: n.midi + shift, vel: n.vel, curve: S.expr ? n.curve : null }));
+  if (S.inst.pack) return PK.schedule(c, dest, S.samples, list);
+  return list.map(n => I.play(c, dest, S.inst, S.samples, n.midi, n.start, n.dur, n.vel, n.curve));
+}
 function notesEnd() { let e = 0; for (const n of S.notes) e = Math.max(e, n.start + n.dur); return e; }
 const useAI = () => !!(S.ai && $('aiuse').checked);
 const LAYER = { violin: 'violin', flute: 'flute', trumpet: 'trumpet', tenor_saxophone: 'tenor_sax' };
@@ -159,15 +180,9 @@ function play(from = S.cursor) {
     const s = c.createBufferSource(); s.buffer = S.ai.buf; s.connect(bus.ai);
     if (from < S.ai.buf.duration) s.start(t0, from);
     sched.push({ cancel: () => { try { s.stop(); } catch (e) {} } });
-    if (layerOn()) for (const n of S.notes) {
-      if (n.start < from - 0.005) continue;
-      sched.push(I.play(c, bus.layer, S.inst, S.samples, n.midi + 12 * S.ai.oct, t0 + n.start - from, n.dur, n.vel, S.expr ? n.curve : null));
-    }
+    if (layerOn()) sched.push(...playNotes(c, bus.layer, t0, from, 12 * S.ai.oct));
   }
-  else for (const n of S.notes) {
-    if (n.start < from - 0.005) continue;
-    sched.push(I.play(c, bus.inp, S.inst, S.samples, n.midi, t0 + n.start - from, n.dur, n.vel, S.expr ? n.curve : null));
-  }
+  else sched.push(...playNotes(c, bus.inp, t0, from));
   if (S.voiceBuf && from < S.voiceBuf.duration) {
     voiceSrc = c.createBufferSource(); voiceSrc.buffer = S.voiceBuf; voiceSrc.connect(bus.vox); voiceSrc.start(t0, from);
   }
@@ -328,8 +343,9 @@ function monitorStep(mm) {
   if (n !== mic.note) {
     if (n === mic.cand) mic.candN++; else { mic.cand = n; mic.candN = 1; }
     if (mic.candN >= 3 || mic.note == null) {
-      if (mic.live) mic.live.stop();
+      const old = mic.live;
       mic.live = I.noteOn(ac, bus.inp, S.inst, S.samples, n, 100);
+      if (old) old.stop();
       mic.note = n; mic.cand = null; lit.mic = n; refreshLit();
     }
   } else mic.cand = null;
@@ -690,9 +706,9 @@ async function exportWav() {
   const oc = new OfflineAudioContext(2, Math.ceil(len * sr), sr), b = chain(oc);
   if (useAI()) {
     const s = oc.createBufferSource(); s.buffer = S.ai.buf; s.connect(b.ai); s.start(0.05);
-    if (layerOn()) for (const n of S.notes) I.play(oc, b.layer, S.inst, S.samples, n.midi + 12 * S.ai.oct, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
+    if (layerOn()) playNotes(oc, b.layer, 0.05, 0, 12 * S.ai.oct);
   }
-  else for (const n of S.notes) I.play(oc, b.inp, S.inst, S.samples, n.midi, n.start + 0.05, n.dur, n.vel, S.expr ? n.curve : null);
+  else playNotes(oc, b.inp, 0.05, 0);
   if (S.voiceBuf && +$('vox').value > 0) { const s = oc.createBufferSource(); s.buffer = S.voiceBuf; s.connect(b.vox); s.start(0.05); }
   const out = await oc.startRendering();
   const nm = useAI() ? `melody-ai-${S.ai.model}.wav` : 'melody.wav';
@@ -809,6 +825,15 @@ $('clear').onclick = () => { if (!S.notes.length) return; commit(); S.notes = []
 $('zin').onclick = () => zoom(1.5); $('zout').onclick = () => zoom(1 / 1.5);
 for (const id of ['vol', 'verb', 'vox']) $(id).oninput = () => mix();
 $('xmid').onclick = exportMidi; $('xwav').onclick = exportWav;
+$('packdir').onclick = () => $('packdirf').click();
+$('packzip').onclick = () => $('packzipf').click();
+$('packdirf').onchange = e => { const f = e.target.files; if (f.length) loadPacks(PK.fromFiles(f), 'the folder'); e.target.value = ''; };
+$('packzipf').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (!window.DecompressionStream) return toast('This browser cannot open .zip files. Unzip it and pick the folder instead.');
+  try { loadPacks(await PK.unzip(f), f.name); } catch (err) { $('ilog').textContent = `Couldn't open ${f.name}: ${err.message}`; }
+};
 $('insts').onclick = e => { const b = e.target.closest('.inst'); if (b) pickInst(I.LIST.find(i => i.id === b.dataset.id)); };
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
   S.src = b.dataset.src;

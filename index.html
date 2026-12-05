@@ -97,6 +97,7 @@ button{cursor:pointer}
 .btn.primary:hover{background:linear-gradient(#ffa08a,#ff6a4d)}
 .btn:disabled{opacity:.4;cursor:default}
 .rack{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:22px;align-items:start}
+.packs{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .insts{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;perspective:900px}
 .inst{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:10px;padding:11px 12px;min-height:60px;border-radius:12px;border:1px solid #ffffff12;text-align:left;background:linear-gradient(#372d42,#271f30);box-shadow:inset 0 1px 0 #ffffff26,0 5px 0 var(--edge),0 9px 14px -4px #000b;transition:transform .15s,box-shadow .15s}
 .inst::before{content:"";grid-row:1 / span 2;width:26px;height:26px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff 0 6%,var(--c) 30%,color-mix(in srgb,var(--c) 45%,#000) 100%);box-shadow:0 3px 6px #000a}
@@ -274,6 +275,13 @@ kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:line
       <h2>Instrument</h2>
       <div class="insts" id="insts"></div>
       <div class="status" id="ilog"></div>
+      <div class="packs">
+        <button class="btn" id="packdir">Load sound pack folder</button>
+        <button class="btn" id="packzip">Load pack .zip</button>
+        <input type="file" id="packdirf" webkitdirectory multiple hidden>
+        <input type="file" id="packzipf" accept=".zip,application/zip" hidden>
+      </div>
+      <p class="sample">Sound packs: a folder with <code>map.json</code>, <code>Presets/</code> and <code>Samples/</code>. Notes connect legato with a glide and cross-fade, and your sung vibrato and slides drive the pitch. The files stay on your computer.</p>
     </div>
     <div class="panel mix">
       <h2>Mix &amp; export</h2>
@@ -290,6 +298,7 @@ kbd{font:12px Inter,sans-serif;padding:1px 6px;border-radius:5px;background:line
 </main>
 <div class="toast" id="toast"></div>
 <script src="js/pitch.js"></script>
+<script src="js/packs.js"></script>
 <script src="js/instruments.js"></script>
 <script src="js/export.js"></script>
 <script src="js/ai.js"></script>
